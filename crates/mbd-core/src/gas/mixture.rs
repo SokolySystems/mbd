@@ -153,6 +153,20 @@ impl GasComposition {
         Self::from_normalized_2((GasSpecies::CO2, 0.965), (GasSpecies::N2, 0.035))
     }
 
+    /// Titan nitrogen-methane atmosphere ($\text{N}_2$ + $\text{CH}_4$ + $\text{H}_2$).
+    pub const fn titan_air() -> Self {
+        Self::from_normalized_3(
+            (GasSpecies::N2, 0.950),
+            (GasSpecies::CH4, 0.049),
+            (GasSpecies::H2, 0.001),
+        )
+    }
+
+    /// Jovian upper-troposphere hydrogen-helium mixture ($\text{H}_2$ + $\text{He}$).
+    pub const fn jupiter_air() -> Self {
+        Self::from_normalized_2((GasSpecies::H2, 0.898), (GasSpecies::He, 0.102))
+    }
+
     /// Whether the composition has no species (vacuum).
     pub const fn is_empty(&self) -> bool {
         self.len == 0
@@ -230,6 +244,35 @@ impl GasComposition {
         if denom <= 0.0 { 0.0 } else { numer / denom }
     }
 
+    /// Mixture thermal conductivity via Wassiljewa / Mason-Saxena weighting, $\text{W}/(\text{m}\cdot\text{K})$.
+    pub fn thermal_conductivity_w_m_k(&self, temperature_k: f64) -> f64 {
+        let mut numer = 0.0;
+        let mut denom = 0.0;
+        for entry in self.as_slice() {
+            let weight_m = libm::cbrt(entry.species.molar_mass_kg_mol());
+            let w = entry.mole_fraction * weight_m;
+            numer += w * entry.species.thermal_conductivity_w_m_k(temperature_k);
+            denom += w;
+        }
+        if denom <= 0.0 { 0.0 } else { numer / denom }
+    }
+
+    /// Mixture Prandtl number $\mathrm{Pr} = c_p \mu / \kappa$ (`0.0` for vacuum).
+    pub fn prandtl_number(&self, temperature_k: f64) -> f64 {
+        let kappa = self.thermal_conductivity_w_m_k(temperature_k);
+        let molar = self.molar_mass_kg_mol();
+        if self.is_empty() || kappa <= 0.0 || molar <= 0.0 {
+            return 0.0;
+        }
+        let cp_over_r: f64 = self
+            .as_slice()
+            .iter()
+            .map(|entry| entry.mole_fraction * entry.species.cp_over_r(temperature_k))
+            .sum();
+        let cp = cp_over_r * (super::super::UNIVERSAL_GAS_CONSTANT_J_MOL_K / molar);
+        cp * self.dynamic_viscosity_pa_s(temperature_k) / kappa
+    }
+
     /// Effective Sutton-Graves stagnation-heating constant $k$, $\text{kg}^{1/2}/\text{m}$.
     pub fn sutton_graves_k(&self) -> f64 {
         let molar = self.molar_mass_kg_mol();
@@ -259,29 +302,37 @@ impl GasComposition {
     }
 
     const fn from_normalized_2(a: (GasSpecies, f64), b: (GasSpecies, f64)) -> Self {
-        let empty = SpeciesFraction {
-            species: GasSpecies::N2,
-            mole_fraction: 0.0,
+        let mut entries = [Self::VACUUM.entries[0]; MAX_GAS_SPECIES];
+        entries[0] = SpeciesFraction {
+            species: a.0,
+            mole_fraction: a.1,
         };
-        Self {
-            entries: [
-                SpeciesFraction {
-                    species: a.0,
-                    mole_fraction: a.1,
-                },
-                SpeciesFraction {
-                    species: b.0,
-                    mole_fraction: b.1,
-                },
-                empty,
-                empty,
-                empty,
-                empty,
-                empty,
-                empty,
-            ],
-            len: 2,
-        }
+        entries[1] = SpeciesFraction {
+            species: b.0,
+            mole_fraction: b.1,
+        };
+        Self { entries, len: 2 }
+    }
+
+    const fn from_normalized_3(
+        a: (GasSpecies, f64),
+        b: (GasSpecies, f64),
+        c: (GasSpecies, f64),
+    ) -> Self {
+        let mut entries = [Self::VACUUM.entries[0]; MAX_GAS_SPECIES];
+        entries[0] = SpeciesFraction {
+            species: a.0,
+            mole_fraction: a.1,
+        };
+        entries[1] = SpeciesFraction {
+            species: b.0,
+            mole_fraction: b.1,
+        };
+        entries[2] = SpeciesFraction {
+            species: c.0,
+            mole_fraction: c.1,
+        };
+        Self { entries, len: 3 }
     }
 
     const fn from_normalized_4(
@@ -290,35 +341,24 @@ impl GasComposition {
         c: (GasSpecies, f64),
         d: (GasSpecies, f64),
     ) -> Self {
-        let empty = SpeciesFraction {
-            species: GasSpecies::N2,
-            mole_fraction: 0.0,
+        let mut entries = [Self::VACUUM.entries[0]; MAX_GAS_SPECIES];
+        entries[0] = SpeciesFraction {
+            species: a.0,
+            mole_fraction: a.1,
         };
-        Self {
-            entries: [
-                SpeciesFraction {
-                    species: a.0,
-                    mole_fraction: a.1,
-                },
-                SpeciesFraction {
-                    species: b.0,
-                    mole_fraction: b.1,
-                },
-                SpeciesFraction {
-                    species: c.0,
-                    mole_fraction: c.1,
-                },
-                SpeciesFraction {
-                    species: d.0,
-                    mole_fraction: d.1,
-                },
-                empty,
-                empty,
-                empty,
-                empty,
-            ],
-            len: 4,
-        }
+        entries[1] = SpeciesFraction {
+            species: b.0,
+            mole_fraction: b.1,
+        };
+        entries[2] = SpeciesFraction {
+            species: c.0,
+            mole_fraction: c.1,
+        };
+        entries[3] = SpeciesFraction {
+            species: d.0,
+            mole_fraction: d.1,
+        };
+        Self { entries, len: 4 }
     }
 
     const fn from_normalized_5(
@@ -328,38 +368,28 @@ impl GasComposition {
         d: (GasSpecies, f64),
         e: (GasSpecies, f64),
     ) -> Self {
-        let empty = SpeciesFraction {
-            species: GasSpecies::N2,
-            mole_fraction: 0.0,
+        let mut entries = [Self::VACUUM.entries[0]; MAX_GAS_SPECIES];
+        entries[0] = SpeciesFraction {
+            species: a.0,
+            mole_fraction: a.1,
         };
-        Self {
-            entries: [
-                SpeciesFraction {
-                    species: a.0,
-                    mole_fraction: a.1,
-                },
-                SpeciesFraction {
-                    species: b.0,
-                    mole_fraction: b.1,
-                },
-                SpeciesFraction {
-                    species: c.0,
-                    mole_fraction: c.1,
-                },
-                SpeciesFraction {
-                    species: d.0,
-                    mole_fraction: d.1,
-                },
-                SpeciesFraction {
-                    species: e.0,
-                    mole_fraction: e.1,
-                },
-                empty,
-                empty,
-                empty,
-            ],
-            len: 5,
-        }
+        entries[1] = SpeciesFraction {
+            species: b.0,
+            mole_fraction: b.1,
+        };
+        entries[2] = SpeciesFraction {
+            species: c.0,
+            mole_fraction: c.1,
+        };
+        entries[3] = SpeciesFraction {
+            species: d.0,
+            mole_fraction: d.1,
+        };
+        entries[4] = SpeciesFraction {
+            species: e.0,
+            mole_fraction: e.1,
+        };
+        Self { entries, len: 5 }
     }
 }
 

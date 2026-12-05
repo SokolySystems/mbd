@@ -66,3 +66,34 @@ fn vacuum_and_duplicate_species_behave_cleanly() {
     assert!(GasComposition::from_mole_fractions(&[(GasSpecies::N2, -0.1)]).is_err());
     assert!(AmbientGas::earth_air(-1.0, 288.0).is_err());
 }
+
+#[test]
+fn ionized_eleven_species_and_planetary_mixtures_compute_conductivity_and_prandtl() {
+    let air = AmbientGas::earth_air(101_325.0, 300.0).unwrap();
+    let kappa = air.thermal_conductivity_w_m_k();
+    let pr = air.prandtl_number();
+    assert!((0.020..0.032).contains(&kappa), "kappa={kappa}");
+    assert!((0.65..0.78).contains(&pr), "pr={pr}");
+
+    assert!((GasComposition::venus_air().mole_fraction(GasSpecies::CO2) - 0.965).abs() < 1e-12);
+    assert!((GasComposition::titan_air().mole_fraction(GasSpecies::CH4) - 0.049).abs() < 1e-12);
+    assert!((GasComposition::jupiter_air().mole_fraction(GasSpecies::H2) - 0.898).abs() < 1e-12);
+
+    let plasma = GasComposition::from_mole_fractions(&[
+        (GasSpecies::N2, 0.30),
+        (GasSpecies::O2, 0.02),
+        (GasSpecies::AtomicO, 0.30),
+        (GasSpecies::AtomicN, 0.25),
+        (GasSpecies::NO, 0.05),
+        (GasSpecies::N2Plus, 0.01),
+        (GasSpecies::O2Plus, 0.01),
+        (GasSpecies::NOPlus, 0.02),
+        (GasSpecies::OPlus, 0.01),
+        (GasSpecies::NPlus, 0.01),
+        (GasSpecies::Electron, 0.02),
+    ])
+    .unwrap();
+    assert_eq!(plasma.as_slice().len(), 11);
+    let hot = AmbientGas::from_state_and_composition(5_000.0, 7_500.0, plasma).unwrap();
+    assert!(hot.thermal_conductivity_w_m_k() > 0.1);
+}

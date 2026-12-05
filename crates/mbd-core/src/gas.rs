@@ -28,7 +28,7 @@ pub const SUTTON_GRAVES_K_EARTH: f64 = 1.7415e-4;
 pub const SUTTON_GRAVES_K_MARS: f64 = 1.9027e-4;
 
 /// Maximum distinct chemical species tracked simultaneously in a fixed-size [`GasComposition`].
-pub const MAX_GAS_SPECIES: usize = 8;
+pub const MAX_GAS_SPECIES: usize = 12;
 
 /// Undisturbed ambient gas around the vehicle, unified across continuum
 /// aerodynamics, supersonic/rarefied regimes, airbreathing engines, thermosphere
@@ -254,6 +254,23 @@ impl AmbientGas {
     /// Water-vapour mass fraction ($\text{H}_2\text{O}$).
     pub fn humidity_mass_fraction(&self) -> f64 {
         self.mass_fraction(GasSpecies::H2O)
+    }
+
+    /// Mixture thermal conductivity $\kappa$, $\text{W}/(\text{m}\cdot\text{K})$.
+    pub fn thermal_conductivity_w_m_k(&self) -> f64 {
+        if self.is_vacuum() || self.temperature_k <= 0.0 {
+            return 0.0;
+        }
+        self.composition
+            .thermal_conductivity_w_m_k(self.temperature_k)
+    }
+
+    /// Mixture Prandtl number $\mathrm{Pr} = c_p \mu / \kappa$.
+    pub fn prandtl_number(&self) -> f64 {
+        if self.is_vacuum() || self.temperature_k <= 0.0 {
+            return 0.0;
+        }
+        self.composition.prandtl_number(self.temperature_k)
     }
 }
 

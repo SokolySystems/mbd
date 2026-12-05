@@ -1,4 +1,4 @@
-use super::{AVOGADRO_CONSTANT_MOL, SUTTON_GRAVES_K_MARS};
+use super::{AVOGADRO_CONSTANT_MOL, SUTTON_GRAVES_K_MARS, UNIVERSAL_GAS_CONSTANT_J_MOL_K};
 
 /// Chemical species supported in a planetary or atmospheric gas mixture.
 ///
@@ -37,6 +37,18 @@ pub enum GasSpecies {
     NH3,
     /// Sulphur dioxide ($\text{SO}_2$).
     SO2,
+    /// Singly ionized molecular nitrogen ($\text{N}_2^+$).
+    N2Plus,
+    /// Singly ionized molecular oxygen ($\text{O}_2^+$).
+    O2Plus,
+    /// Nitrosyl ion ($\text{NO}^+$).
+    NOPlus,
+    /// Singly ionized atomic oxygen ($\text{O}^+$).
+    OPlus,
+    /// Singly ionized atomic nitrogen ($\text{N}^+$).
+    NPlus,
+    /// Free electron ($\text{e}^-$).
+    Electron,
 }
 
 impl GasSpecies {
@@ -58,6 +70,12 @@ impl GasSpecies {
             Self::NO => 0.030_006_1,
             Self::NH3 => 0.017_030_52,
             Self::SO2 => 0.064_064_8,
+            Self::N2Plus => 0.028_012_85,
+            Self::O2Plus => 0.031_998_25,
+            Self::NOPlus => 0.030_005_55,
+            Self::OPlus => 0.015_998_85,
+            Self::NPlus => 0.014_006_15,
+            Self::Electron => 5.485_799e-7,
         }
     }
 
@@ -84,6 +102,9 @@ impl GasSpecies {
             Self::NO => 3.17e-10,
             Self::NH3 => 2.90e-10,
             Self::SO2 => 4.11e-10,
+            Self::N2Plus | Self::O2Plus | Self::NOPlus => 3.40e-10,
+            Self::OPlus | Self::NPlus => 3.00e-10,
+            Self::Electron => 1.00e-10,
         }
     }
 
@@ -96,11 +117,18 @@ impl GasSpecies {
     pub fn cp_over_r(self, temperature_k: f64) -> f64 {
         let t = temperature_k.max(1.0);
         match self {
-            Self::AtomicO | Self::Ar | Self::He | Self::H | Self::AtomicN => 2.5,
-            Self::N2 => 3.5 + einstein_mode(3_374.0, t),
-            Self::O2 => 3.5 + einstein_mode(2_256.0, t),
+            Self::AtomicO
+            | Self::Ar
+            | Self::He
+            | Self::H
+            | Self::AtomicN
+            | Self::OPlus
+            | Self::NPlus
+            | Self::Electron => 2.5,
+            Self::N2 | Self::N2Plus => 3.5 + einstein_mode(3_374.0, t),
+            Self::O2 | Self::O2Plus => 3.5 + einstein_mode(2_256.0, t),
             Self::CO => 3.5 + einstein_mode(3_122.0, t),
-            Self::NO => 3.5 + einstein_mode(2_740.0, t),
+            Self::NO | Self::NOPlus => 3.5 + einstein_mode(2_740.0, t),
             Self::H2 => 3.5 + einstein_mode(6_332.0, t),
             Self::CO2 => 3.5 + 2.0 * einstein_mode(960.0, t) + einstein_mode(2_000.0, t),
             Self::H2O => 4.0 + einstein_mode(2_295.0, t),
@@ -120,9 +148,9 @@ impl GasSpecies {
     pub fn sutherland_viscosity_pa_s(self, temperature_k: f64) -> f64 {
         let t = temperature_k.max(1.0);
         let (mu0, t0, s) = match self {
-            Self::N2 => (1.781e-5, 300.55, 111.0),
-            Self::O2 => (2.018e-5, 292.25, 127.0),
-            Self::AtomicO => (1.85e-5, 300.0, 100.0),
+            Self::N2 | Self::N2Plus => (1.781e-5, 300.55, 111.0),
+            Self::O2 | Self::O2Plus => (2.018e-5, 292.25, 127.0),
+            Self::AtomicO | Self::OPlus => (1.85e-5, 300.0, 100.0),
             Self::Ar => (2.125e-5, 273.15, 144.0),
             Self::CO2 => (1.48e-5, 293.15, 240.0),
             Self::CO => (1.72e-5, 288.15, 118.0),
@@ -131,25 +159,37 @@ impl GasSpecies {
             Self::H => (6.5e-6, 300.0, 72.0),
             Self::H2 => (8.76e-6, 293.85, 72.0),
             Self::CH4 => (1.09e-5, 293.15, 169.0),
-            Self::AtomicN => (1.70e-5, 300.0, 100.0),
-            Self::NO => (1.88e-5, 293.15, 128.0),
+            Self::AtomicN | Self::NPlus => (1.70e-5, 300.0, 100.0),
+            Self::NO | Self::NOPlus => (1.88e-5, 293.15, 128.0),
             Self::NH3 => (9.82e-6, 293.15, 370.0),
             Self::SO2 => (1.25e-5, 293.15, 416.0),
+            Self::Electron => (1.0e-6, 300.0, 72.0),
         };
         let ratio = t / t0;
         mu0 * ratio * libm::sqrt(ratio) * (t0 + s) / (t + s)
+    }
+
+    /// Species thermal conductivity via modified Eucken correlation, $\text{W}/(\text{m}\cdot\text{K})$.
+    pub fn thermal_conductivity_w_m_k(self, temperature_k: f64) -> f64 {
+        let t = temperature_k.max(1.0);
+        let mu = self.sutherland_viscosity_pa_s(t);
+        let r_spec = UNIVERSAL_GAS_CONSTANT_J_MOL_K / self.molar_mass_kg_mol();
+        let cp_over_r = self.cp_over_r(t);
+        mu * r_spec * (1.32 * cp_over_r + 0.45)
     }
 
     /// Effective Sutton-Graves stagnation-heating coefficient contribution,
     /// $\text{kg}^{1/2}/\text{m}$, blended by mass fraction in [`super::GasComposition`].
     pub const fn sutton_graves_k(self) -> f64 {
         match self {
-            Self::N2 => 1.7248e-4,
-            Self::O2 | Self::AtomicO | Self::NO => 1.785e-4,
-            Self::Ar | Self::AtomicN => 1.93e-4,
+            Self::N2 | Self::N2Plus => 1.7248e-4,
+            Self::O2 | Self::O2Plus | Self::AtomicO | Self::OPlus | Self::NO | Self::NOPlus => {
+                1.785e-4
+            }
+            Self::Ar | Self::AtomicN | Self::NPlus => 1.93e-4,
             Self::CO2 | Self::CO | Self::SO2 => SUTTON_GRAVES_K_MARS,
             Self::H2O | Self::NH3 => 1.65e-4,
-            Self::He | Self::H2 => 1.25e-4,
+            Self::He | Self::H2 | Self::Electron => 1.25e-4,
             Self::H => 1.15e-4,
             Self::CH4 => 1.60e-4,
         }
@@ -173,6 +213,12 @@ impl GasSpecies {
             Self::NO => "NO",
             Self::NH3 => "NH3",
             Self::SO2 => "SO2",
+            Self::N2Plus => "N2+",
+            Self::O2Plus => "O2+",
+            Self::NOPlus => "NO+",
+            Self::OPlus => "O+",
+            Self::NPlus => "N+",
+            Self::Electron => "e-",
         }
     }
 }

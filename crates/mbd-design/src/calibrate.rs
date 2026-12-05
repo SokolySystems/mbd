@@ -8,6 +8,64 @@ mod tests;
 
 const MAX_PARAMS: usize = 32;
 
+/// Evaluates one damped Gauss-Newton normal-equation step
+/// $(J^T W J + \lambda I)\,\Delta\theta = -J^T r$ directly from residual
+/// sensitivity columns and current residual vector `residuals`.
+pub fn damped_gauss_newton_step(
+    jacobian_cols: &[Vec<f64>],
+    residuals: &[f64],
+    damping: f64,
+) -> Result<Vec<f64>, DesignError> {
+    if jacobian_cols.is_empty() || jacobian_cols.len() > MAX_PARAMS {
+        return Err(DesignError::InvalidConfig {
+            detail: format!(
+                "jacobian column count {} must be in 1..={MAX_PARAMS}",
+                jacobian_cols.len()
+            ),
+        });
+    }
+    if residuals.is_empty() || !residuals.iter().all(|v| v.is_finite()) {
+        return Err(DesignError::InvalidConfig {
+            detail: "residuals must be non-empty and finite".into(),
+        });
+    }
+    check_positive("calibrate.damping", damping)?;
+    let n = jacobian_cols.len();
+    let m = residuals.len();
+    for col in jacobian_cols {
+        if col.len() != m || !col.iter().all(|v| v.is_finite()) {
+            return Err(DesignError::InvalidConfig {
+                detail: "every jacobian column must match residuals length and be finite".into(),
+            });
+        }
+    }
+    let mut a = vec![0.0_f64; n * n];
+    let mut rhs = vec![0.0_f64; n];
+    for i in 0..m {
+        let r_i = residuals.get(i).copied().unwrap_or(0.0);
+        for (p, col_p) in jacobian_cols.iter().enumerate() {
+            let j_ip = col_p.get(i).copied().unwrap_or(0.0);
+            if let Some(slot) = rhs.get_mut(p) {
+                *slot -= j_ip * r_i;
+            }
+            for (q, col_q) in jacobian_cols.iter().enumerate() {
+                let j_iq = col_q.get(i).copied().unwrap_or(0.0);
+                if let Some(cell) = a.get_mut(p * n + q) {
+                    *cell += j_ip * j_iq;
+                }
+            }
+        }
+    }
+    for d in 0..n {
+        if let Some(diag) = a.get_mut(d * n + d) {
+            *diag += damping * (*diag).max(1.0);
+        }
+    }
+    solve_linear_system(n, &mut a, &mut rhs).ok_or_else(|| DesignError::InvalidConfig {
+        detail: "damped Gauss-Newton normal system is singular".into(),
+    })
+}
+
 /// Parameter specification for reverse-MBD bounded parameter identification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CalibrationParamSpec {
