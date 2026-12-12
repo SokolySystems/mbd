@@ -3,12 +3,14 @@ use core::f64::consts::{PI, SQRT_2};
 use crate::MbdError;
 
 mod mixture;
+mod nasa7;
 mod species;
 
 #[cfg(test)]
 mod tests;
 
 pub use mixture::{GasComposition, SpeciesFraction};
+pub use nasa7::Nasa7Poly;
 pub use species::GasSpecies;
 
 /// Universal gas constant, J/(mol·K).
@@ -28,7 +30,7 @@ pub const SUTTON_GRAVES_K_EARTH: f64 = 1.7415e-4;
 pub const SUTTON_GRAVES_K_MARS: f64 = 1.9027e-4;
 
 /// Maximum distinct chemical species tracked simultaneously in a fixed-size [`GasComposition`].
-pub const MAX_GAS_SPECIES: usize = 12;
+pub const MAX_GAS_SPECIES: usize = 16;
 
 /// Undisturbed ambient gas around the vehicle, unified across continuum
 /// aerodynamics, supersonic/rarefied regimes, airbreathing engines, thermosphere

@@ -73,6 +73,7 @@ fn every_system_kind_parses() {
         "LunarLander",
         "ReentryCapsule",
         "Spacecraft",
+        "Spaceplane",
         "GroundStation",
         "SurfaceVehicle",
         "TestBench",

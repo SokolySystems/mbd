@@ -2,6 +2,7 @@ mod airbreathing;
 mod chemical;
 mod electric;
 mod plume;
+mod rde_rbcc;
 mod solid;
 
 #[cfg(test)]
@@ -22,5 +23,9 @@ pub use electric::{
 };
 pub use plume::{
     PlumeImpingementResult, PlumeImpingementSpec, PlumeSurfaceTarget, evaluate_plume_impingement,
+};
+pub use rde_rbcc::{
+    InletIsolatorSpec, RdeCombustorSpec, RdeCycleEval, RdeOperatingMode, RdeRbccSpec, RdeRbccState,
+    RdeRbccStepInput, RdeRbccStepOutput, evaluate_rde_rbcc_point, step_rde_rbcc,
 };
 pub use solid::{SolidMotorSpec, SolidMotorState, SolidMotorStepOutput, step_solid_motor};

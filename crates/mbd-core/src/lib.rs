@@ -34,7 +34,7 @@ pub use flow::{
 };
 pub use gas::{
     AVOGADRO_CONSTANT_MOL, AmbientGas, BOLTZMANN_CONSTANT_J_K, GasComposition, GasSpecies,
-    MAX_GAS_SPECIES, SUTTON_GRAVES_K_EARTH, SUTTON_GRAVES_K_MARS, SpeciesFraction,
+    MAX_GAS_SPECIES, Nasa7Poly, SUTTON_GRAVES_K_EARTH, SUTTON_GRAVES_K_MARS, SpeciesFraction,
     UNIVERSAL_GAS_CONSTANT_J_MOL_K,
 };
 pub use joint::{JointActuatorSpec, JointKind, JointSpec, JointState, JointStopSpec};

@@ -2,6 +2,8 @@ mod fluid;
 mod mechanisms;
 mod power_thermal;
 mod propulsion;
+#[cfg(test)]
+mod rde_tests;
 mod validate;
 
 pub use fluid::{
@@ -15,7 +17,7 @@ pub use power_thermal::{
 };
 pub use propulsion::{
     AbepThrusterRecord, AirbreathingEngineRecord, AirbreathingKindRecord, ElectricThrusterRecord,
-    LiquidRocketRecord, SolidMotorRecord,
+    LiquidRocketRecord, RdeRbccRecord, SolidMotorRecord,
 };
 
 use serde::{Deserialize, Serialize};
@@ -52,6 +54,9 @@ pub struct SubsystemManifest {
     /// Airbreathing jet, afterburning, turboprop, or piston engines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub airbreathing_engines: Vec<AirbreathingEngineRecord>,
+    /// Multi-mode RBCC / Rotating Detonation Engines (with inlet-isolator and regen cooling).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rde_rbcc_engines: Vec<RdeRbccRecord>,
     /// Solar photovoltaic wings/panels.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub solar_arrays: Vec<SolarArrayRecord>,
@@ -98,6 +103,7 @@ impl SubsystemManifest {
             && self.electric_thrusters.is_empty()
             && self.abep_thrusters.is_empty()
             && self.airbreathing_engines.is_empty()
+            && self.rde_rbcc_engines.is_empty()
             && self.solar_arrays.is_empty()
             && self.batteries.is_empty()
             && self.generators.is_empty()
