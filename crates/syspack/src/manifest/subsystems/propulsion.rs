@@ -209,3 +209,83 @@ fn default_density_exp() -> f64 {
 fn default_min_ox() -> f64 {
     0.10
 }
+
+fn default_cooling_temp() -> f64 {
+    950.0
+}
+
+fn default_sern_lift() -> f64 {
+    0.08
+}
+
+/// Multi-mode RBCC / Rotating Detonation Engine record with inlet-isolator unstart
+/// margin, Kaemming–Paxson EAP pressure-gain coefficient, and regenerative cooling.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RdeRbccRecord {
+    /// Component key mounting this engine.
+    pub site: String,
+    /// Thrust line point in `site` axes, m.
+    pub mount_offset_local_m: [f64; 3],
+    /// Unit forward thrust axis in `site` axes.
+    pub thrust_axis_local: [f64; 3],
+    /// Inlet cowl geometric capture area, $\text{m}^2$.
+    pub capture_area_m2: f64,
+    /// Design on-shock inlet Mach number.
+    pub design_mach: f64,
+    /// Minimum supersonic inlet self-starting Mach number.
+    pub min_start_mach: f64,
+    /// Isolator length-to-height ratio $L/H$.
+    pub isolator_length_to_height: f64,
+    /// Angle-of-attack distortion tolerance before separation, rad.
+    pub aoa_distortion_limit_rad: f64,
+    /// Subcritical spillage drag coefficient.
+    pub spillage_drag_coeff: f64,
+    /// Unstart asymmetric torque moment arm in `site` axes, m.
+    #[serde(default)]
+    pub unstart_moment_arm_m: [f64; 3],
+    /// RDE annular channel cross-sectional area, $\text{m}^2$.
+    pub annulus_area_m2: f64,
+    /// SERN nozzle exit-to-throat area ratio.
+    pub nozzle_area_ratio: f64,
+    /// Kaemming–Paxson EAP pressure-gain coefficient (`>= 0`).
+    pub eap_gain_coeff: f64,
+    /// Detonation combustion efficiency `(0, 1]`.
+    #[serde(default = "default_one")]
+    pub combustion_efficiency: f64,
+    /// CFD-calibratable Waltrup–Billig isolator unstart margin multiplier.
+    #[serde(default = "default_one")]
+    pub isolator_unstart_factor: f64,
+    /// Combustor+nozzle cooled liner area, $\text{m}^2$.
+    pub wall_area_m2: f64,
+    /// Wall Stanton number (CFD-calibratable).
+    pub wall_stanton: f64,
+    /// Maximum allowable regeneratively heated fuel injection temperature, K.
+    #[serde(default = "default_cooling_temp")]
+    pub max_regen_fuel_temp_k: f64,
+    /// Fraction of gross nozzle thrust acting vertically as SERN afterbody lift.
+    #[serde(default = "default_sern_lift")]
+    pub sern_lift_fraction: f64,
+    /// Longitudinal SERN pitching lever arm, m.
+    #[serde(default)]
+    pub sern_pitch_arm_m: f64,
+    /// Embedded rocket-ejector thrust, N.
+    pub ejector_rocket_thrust_n: f64,
+    /// Vacuum specific impulse in closed-cycle rocket RDE mode, s.
+    pub rocket_isp_vac_s: f64,
+    /// Sea-level specific impulse in rocket RDE mode, s.
+    pub rocket_isp_sl_s: f64,
+    /// Rocket-mode oxidizer-to-fuel mass ratio.
+    pub rocket_o_f_ratio: f64,
+    /// Fuel tank id (`FluidSpecies::LiquidHydrogen` or `LiquidMethane`).
+    pub fuel_tank: u16,
+    /// Optional LOX tank id for ejector / pure-rocket modes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oxidizer_tank: Option<u16>,
+    /// Minimum ambient oxidizer mass fraction for airbreathing detonation.
+    #[serde(default = "default_min_ox")]
+    pub min_oxidizer_mass_fraction: f64,
+    /// Spool time constant, s.
+    #[serde(default)]
+    pub spool_tau_s: f64,
+}

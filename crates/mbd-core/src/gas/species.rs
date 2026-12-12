@@ -49,6 +49,20 @@ pub enum GasSpecies {
     NPlus,
     /// Free electron ($\text{e}^-$).
     Electron,
+    /// Hydroxyl radical ($\text{OH}$).
+    OH,
+    /// Hydroperoxyl radical ($\text{HO}_2$).
+    HO2,
+    /// Hydrogen peroxide ($\text{H}_2\text{O}_2$).
+    H2O2,
+    /// Methyl radical ($\text{CH}_3$).
+    CH3,
+    /// Formyl radical ($\text{HCO}$).
+    HCO,
+    /// Formaldehyde ($\text{CH}_2\text{O}$).
+    CH2O,
+    /// Ethylene ($\text{C}_2\text{H}_4$).
+    C2H4,
 }
 
 impl GasSpecies {
@@ -76,6 +90,13 @@ impl GasSpecies {
             Self::OPlus => 0.015_998_85,
             Self::NPlus => 0.014_006_15,
             Self::Electron => 5.485_799e-7,
+            Self::OH => 0.017_007_3,
+            Self::HO2 => 0.033_006_7,
+            Self::H2O2 => 0.034_014_7,
+            Self::CH3 => 0.015_034_8,
+            Self::HCO => 0.029_018_3,
+            Self::CH2O => 0.030_026_3,
+            Self::C2H4 => 0.028_053_8,
         }
     }
 
@@ -105,12 +126,25 @@ impl GasSpecies {
             Self::N2Plus | Self::O2Plus | Self::NOPlus => 3.40e-10,
             Self::OPlus | Self::NPlus => 3.00e-10,
             Self::Electron => 1.00e-10,
+            Self::OH => 3.15e-10,
+            Self::HO2 | Self::H2O2 => 4.20e-10,
+            Self::CH3 => 3.80e-10,
+            Self::HCO | Self::CH2O => 3.60e-10,
+            Self::C2H4 => 4.16e-10,
         }
     }
 
     /// Whether this species participates as an atmospheric oxidizer or ABEP propellant feed.
     pub const fn is_oxidizer(self) -> bool {
         matches!(self, Self::O2 | Self::AtomicO)
+    }
+
+    /// Whether this species is a primary combustion fuel molecule.
+    pub const fn is_fuel(self) -> bool {
+        matches!(
+            self,
+            Self::H2 | Self::CH4 | Self::C2H4 | Self::CO | Self::NH3
+        )
     }
 
     /// Dimensionless constant-pressure molar heat capacity $c_p / R$ at `temperature_k`.
@@ -135,6 +169,13 @@ impl GasSpecies {
             Self::CH4 => 4.0 + 3.0 * einstein_mode(1_900.0, t),
             Self::NH3 => 4.0 + 2.0 * einstein_mode(1_450.0, t),
             Self::SO2 => 4.0 + 2.0 * einstein_mode(750.0, t),
+            Self::OH => 3.5 + einstein_mode(5_370.0, t),
+            Self::HCO => 4.0 + einstein_mode(1_560.0, t) + einstein_mode(2_690.0, t),
+            Self::HO2 | Self::H2O2 | Self::CH2O => {
+                4.0 + 2.0 * einstein_mode(1_600.0, t) + einstein_mode(3_500.0, t)
+            }
+            Self::CH3 => 4.0 + 2.0 * einstein_mode(900.0, t) + 2.0 * einstein_mode(4_300.0, t),
+            Self::C2H4 => 4.0 + 4.0 * einstein_mode(1_400.0, t) + 3.0 * einstein_mode(4_300.0, t),
         }
     }
 
@@ -164,6 +205,11 @@ impl GasSpecies {
             Self::NH3 => (9.82e-6, 293.15, 370.0),
             Self::SO2 => (1.25e-5, 293.15, 416.0),
             Self::Electron => (1.0e-6, 300.0, 72.0),
+            Self::OH => (1.90e-5, 300.0, 110.0),
+            Self::HO2 | Self::H2O2 => (1.60e-5, 300.0, 200.0),
+            Self::CH3 => (1.15e-5, 300.0, 150.0),
+            Self::HCO | Self::CH2O => (1.35e-5, 300.0, 200.0),
+            Self::C2H4 => (1.03e-5, 300.0, 225.0),
         };
         let ratio = t / t0;
         mu0 * ratio * libm::sqrt(ratio) * (t0 + s) / (t + s)
@@ -191,7 +237,8 @@ impl GasSpecies {
             Self::H2O | Self::NH3 => 1.65e-4,
             Self::He | Self::H2 | Self::Electron => 1.25e-4,
             Self::H => 1.15e-4,
-            Self::CH4 => 1.60e-4,
+            Self::CH4 | Self::CH3 | Self::HCO | Self::CH2O | Self::C2H4 => 1.60e-4,
+            Self::OH | Self::HO2 | Self::H2O2 => 1.70e-4,
         }
     }
 
@@ -219,6 +266,13 @@ impl GasSpecies {
             Self::OPlus => "O+",
             Self::NPlus => "N+",
             Self::Electron => "e-",
+            Self::OH => "OH",
+            Self::HO2 => "HO2",
+            Self::H2O2 => "H2O2",
+            Self::CH3 => "CH3",
+            Self::HCO => "HCO",
+            Self::CH2O => "CH2O",
+            Self::C2H4 => "C2H4",
         }
     }
 }

@@ -50,6 +50,13 @@ impl SubsystemManifest {
             require_site("airbreathing engine", &engine.site, components)?;
             require_tank("airbreathing fuel", engine.fuel_tank, &tank_ids)?;
         }
+        for engine in &self.rde_rbcc_engines {
+            require_site("rde rbcc engine", &engine.site, components)?;
+            require_tank("rde rbcc fuel", engine.fuel_tank, &tank_ids)?;
+            if let Some(tid) = engine.oxidizer_tank {
+                require_tank("rde rbcc oxidizer", tid, &tank_ids)?;
+            }
+        }
         self.validate_power_thermal_and_mech(components, &tank_ids, check_declared)
     }
 

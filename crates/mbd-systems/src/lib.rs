@@ -47,10 +47,12 @@ pub use propulsion::{
     AbepStepInput, AbepStepOutput, AbepThrusterSpec, AbepThrusterState, AirbreathingEngineKind,
     AirbreathingEngineSpec, AirbreathingEngineState, AirbreathingStepInput, AirbreathingStepOutput,
     ElectricThrusterSpec, ElectricThrusterState, ElectricThrusterStepInput,
-    ElectricThrusterStepOutput, LiquidRocketSpec, LiquidRocketState, LiquidRocketStepInput,
-    LiquidRocketStepOutput, PlumeImpingementResult, PlumeImpingementSpec, PlumeSurfaceTarget,
-    SolidMotorSpec, SolidMotorState, SolidMotorStepOutput, evaluate_plume_impingement,
-    step_abep_thruster, step_airbreathing_engine, step_electric_thruster, step_liquid_rocket,
+    ElectricThrusterStepOutput, InletIsolatorSpec, LiquidRocketSpec, LiquidRocketState,
+    LiquidRocketStepInput, LiquidRocketStepOutput, PlumeImpingementResult, PlumeImpingementSpec,
+    PlumeSurfaceTarget, RdeCombustorSpec, RdeCycleEval, RdeOperatingMode, RdeRbccSpec,
+    RdeRbccState, RdeRbccStepInput, RdeRbccStepOutput, SolidMotorSpec, SolidMotorState,
+    SolidMotorStepOutput, evaluate_plume_impingement, evaluate_rde_rbcc_point, step_abep_thruster,
+    step_airbreathing_engine, step_electric_thruster, step_liquid_rocket, step_rde_rbcc,
     step_solid_motor,
 };
 pub use thermal::{

@@ -19,9 +19,9 @@ pub use subsystems::{
     AbepThrusterRecord, AirbreathingEngineRecord, AirbreathingKindRecord, AoCoatingRecord,
     BatteryRecord, ElectricThrusterRecord, FeedRegimeRecord, FluidSpeciesRecord,
     LiquidRocketRecord, ManipulatorRecord, MechanismKindRecord, MechanismRecord,
-    PowerGeneratorKindRecord, PowerGeneratorRecord, SloshModeRecord, SolarArrayRecord,
-    SolidMotorRecord, SubsystemManifest, TankGeometryRecord, TankRecord, ThermalLinkRecord,
-    ThermalNodeRecord, TpsShieldRecord, TransferLineRecord, WheelRecord,
+    PowerGeneratorKindRecord, PowerGeneratorRecord, RdeRbccRecord, SloshModeRecord,
+    SolarArrayRecord, SolidMotorRecord, SubsystemManifest, TankGeometryRecord, TankRecord,
+    ThermalLinkRecord, ThermalNodeRecord, TpsShieldRecord, TransferLineRecord, WheelRecord,
 };
 
 /// The `schema_version` this build reads and writes; no other is accepted.
@@ -59,6 +59,8 @@ pub enum SystemKind {
     MarsRotorcraft,
     /// Very-low Earth orbit atmosphere-breathing spacecraft.
     VleoAbepCraft,
+    /// Airbreathing / RBCC hypersonic aerospace plane.
+    Spaceplane,
     /// Equipment under test on a bench, such as a circuit board or a rig.
     TestBench,
     /// Anything else with components and devices.

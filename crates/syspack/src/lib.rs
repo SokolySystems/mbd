@@ -37,9 +37,9 @@ pub use manifest::{
     FeedRegimeRecord, FluidSpeciesRecord, InstrumentPackRef, JointRecord, JointStopRecord,
     LiquidRocketRecord, ManipulatorRecord, MechanismKindRecord, MechanismRecord, MountedDeviceSpec,
     PROPELLER_DOCUMENT_ASSET, PartRef, PowerGeneratorKindRecord, PowerGeneratorRecord,
-    SCHEMA_VERSION, SloshModeRecord, SolarArrayRecord, SolidMotorRecord, SubsystemManifest,
-    SyspackManifest, SystemKind, TankGeometryRecord, TankRecord, ThermalLinkRecord,
-    ThermalNodeRecord, TpsShieldRecord, TransferLineRecord, WheelRecord,
+    RdeRbccRecord, SCHEMA_VERSION, SloshModeRecord, SolarArrayRecord, SolidMotorRecord,
+    SubsystemManifest, SyspackManifest, SystemKind, TankGeometryRecord, TankRecord,
+    ThermalLinkRecord, ThermalNodeRecord, TpsShieldRecord, TransferLineRecord, WheelRecord,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use source::DirectoryPackageSource;
