@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 
-use super::device::{Sink, Source, SourceMode, Tie, band, critical_v};
+use super::device::{Sink, Source, SourceMode, Tie, critical_v, load_band_v};
 use super::{BranchId, BranchKind, ElectricalNetwork, NetworkLoad, SourceTerminal};
 use crate::error::SystemsError;
 
@@ -8,11 +8,14 @@ use crate::error::SystemsError;
 ///
 /// Every step but the last few takes one element over a limit, and an element goes
 /// over each of its limits once on the way down, so the steps grow with the number
-/// of elements. Random networks of up to 30 elements needed 24 at most.
+/// of elements. Random networks of up to 30 elements needed a fifth of them at most.
 const STEPS_BASE: usize = 64;
 
 /// Steps a descent may take for each tie, terminal and load of the network.
 const STEPS_EACH: usize = 16;
+
+/// Top voltages that a bus bar is sent up or down by in one step at the most.
+const FAR_TOPS: f64 = 2.0;
 
 /// A feeder as the terminal or the load on it finds it.
 struct Feeder {
@@ -83,7 +86,7 @@ impl Circuit {
         for sink in &mut sinks {
             sink.fed = sink.fed && is_live(&live, sink.node);
             // A load that cannot hold with its bus bar at the top holds nowhere.
-            sink.on = sink.critical_v <= top_v + band(sink.critical_v, top_v);
+            sink.on = sink.critical_v <= top_v + load_band_v(sink.critical_v, top_v);
         }
         let elements = ties
             .len()
@@ -98,6 +101,11 @@ impl Circuit {
             sinks,
             steps: STEPS_BASE.saturating_add(STEPS_EACH.saturating_mul(elements)),
         })
+    }
+
+    /// Farther than any limit lies from any voltage a bus bar can have, V.
+    pub(super) fn far_v(&self) -> f64 {
+        FAR_TOPS * self.top_v
     }
 
     /// Whether `node` is live.

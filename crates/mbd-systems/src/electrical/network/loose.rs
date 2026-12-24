@@ -1,50 +1,48 @@
 use alloc::vec::Vec;
 
 use super::circuit::{Circuit, is_live, mark, spread};
-use super::device::{SourceMode, Tie, band, volt};
+use super::device::{SourceMode, Tie};
+use super::volts::{Volts, add, entry};
 
 /// Share of the currents fixed on a group of bus bars under which what they leave
 /// over counts as nothing.
 const NET_FLOOR: f64 = 1.0e-12;
 
-/// Top voltages by which a group of bus bars that nothing holds is sent up or down
-/// in one step: farther than any limit lies.
-const FAR_TOPS: f64 = 2.0;
-
 impl Circuit {
-    /// Blocks every one-way link that leads away from bus bars with nothing on them
-    /// and still stands without current; true when it blocked one.
+    /// Blocks every one-way link that leads away from bus bars on which nothing gives
+    /// current; true when it blocked one. The voltages are those at which the present
+    /// states have come to rest.
     ///
-    /// A bus bar is firm when a terminal that holds or drives it or a load that
-    /// draws hangs on it, or when a firm bus bar reaches it through ties that pass.
-    /// The others float. A one-way link out of them has no current to carry, and
-    /// while it counts as conducting it would hold them up at the voltage of its far
+    /// A bus bar is fed when a terminal on it gives current or when a fed bus bar
+    /// reaches it through ties that pass. All the others can only take, and all that
+    /// joins them to the fed ones are one-way links leading away from them: by
+    /// Kirchhoff's law these can carry nothing but what is taken, backwards. That
+    /// holds however little it is, and it needs no comparison of voltages. While such
+    /// a link counts as conducting it holds its bus bars up at the voltage of its far
     /// end. Blocked, it lets them come down to whatever feeds them.
-    pub(super) fn release_floating(&mut self, volts: &[f64]) -> bool {
-        let mut firm = alloc::vec![false; self.nodes];
-        for source in self.sources.iter().filter(|source| source.fed) {
-            let grips = match source.mode {
-                SourceMode::Thevenin => true,
-                SourceMode::Limited => source.gives(),
-                SourceMode::Blocked => false,
-            };
-            if grips {
-                mark(&mut firm, source.node);
+    ///
+    /// A terminal that accepts no current and is not blocked gives, if only nothing.
+    /// One that accepts current takes when its bus bar stands above it. Where no
+    /// terminal joined to it gives, there is nothing to take: it stands at its own
+    /// voltage but for rounding, and holds its bus bar there like one that gives.
+    pub(super) fn release_unfed(&mut self, volts: &Volts) -> bool {
+        let (group, _) = self.groups();
+        let mut given = alloc::vec![false; self.nodes];
+        let mut fed = alloc::vec![false; self.nodes];
+        let giving = || self.sources.iter().filter(|source| source.may_give());
+        for source in giving().filter(|source| source.is_above(volts)) {
+            mark(&mut given, place(&group, source.node));
+        }
+        for source in giving() {
+            let is_idle = !is_live(&given, place(&group, source.node));
+            if source.is_above(volts) || !source.accepts || is_idle {
+                mark(&mut fed, source.node);
             }
         }
-        for sink in self.sinks.iter().filter(|sink| sink.draws()) {
-            mark(&mut firm, sink.node);
-        }
-        spread(&mut firm, &self.ties, Tie::passes);
+        spread(&mut fed, &self.ties, Tie::passes);
         let mut changed = false;
-        for tie in &mut self.ties {
-            let leads_away = tie.one_way
-                && tie.conducting
-                && !is_live(&firm, tie.from)
-                && is_live(&firm, tie.to);
-            let from_v = volt(volts, tie.from);
-            let to_v = volt(volts, tie.to);
-            if leads_away && from_v - to_v <= band(from_v, to_v) {
+        for tie in self.ties.iter_mut().filter(|tie| tie.one_way) {
+            if tie.conducting && !is_live(&fed, tie.from) && is_live(&fed, tie.to) {
                 tie.conducting = false;
                 changed = true;
             }
@@ -98,10 +96,10 @@ impl Circuit {
     /// until an element on it reaches a limit. Groups that leak go first.
     pub(super) fn loose_step(
         &self,
-        volts: &[f64],
+        volts: &Volts,
         group: &[usize],
         held: &[bool],
-    ) -> Option<Vec<f64>> {
+    ) -> Option<Loose> {
         let mut left_a = alloc::vec![0.0; self.nodes];
         let mut size_a = alloc::vec![0.0; self.nodes];
         for source in self.sources.iter().filter(|source| source.fed) {
@@ -117,16 +115,16 @@ impl Circuit {
             add(&mut left_a, name, -current);
             add(&mut size_a, name, current);
         }
-        let far_v = FAR_TOPS * self.top_v;
+        let far_v = self.far_v();
         let mut leak = alloc::vec![0.0; self.nodes];
         let mut drift = alloc::vec![0.0; self.nodes];
         let mut leaks = false;
         let mut drifts = false;
         for (node, _) in held.iter().enumerate().filter(|&(_, &is_held)| !is_held) {
             let name = place(group, node);
-            let left = volt(&left_a, name);
-            if left.abs() <= NET_FLOOR * volt(&size_a, name) {
-                let bus_v = volt(volts, node);
+            let left = entry(&left_a, name);
+            if left.abs() <= NET_FLOOR * entry(&size_a, name) {
+                let bus_v = volts.at(node);
                 if bus_v > 0.0 {
                     put(&mut leak, node, -bus_v);
                     leaks = true;
@@ -137,25 +135,24 @@ impl Circuit {
             }
         }
         if leaks {
-            Some(leak)
-        } else if drifts {
-            Some(drift)
+            Some(Loose::Leak(leak))
         } else {
-            None
+            drifts.then_some(Loose::Drift(drift))
         }
     }
+}
+
+/// A step of the bus bars that nothing holds.
+pub(super) enum Loose {
+    /// Down to zero, with nothing left over on them.
+    Leak(Vec<f64>),
+    /// Far up or down with the current left over on them.
+    Drift(Vec<f64>),
 }
 
 /// Entry `index` of `names`, or `index` itself outside them.
 fn place(names: &[usize], index: usize) -> usize {
     names.get(index).copied().unwrap_or(index)
-}
-
-/// Adds `value` to the entry `index` of `values`.
-fn add(values: &mut [f64], index: usize, value: f64) {
-    if let Some(slot) = values.get_mut(index) {
-        *slot += value;
-    }
 }
 
 /// Writes `value` to the entry `index` of `values`.

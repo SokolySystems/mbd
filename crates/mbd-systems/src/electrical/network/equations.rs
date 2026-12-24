@@ -2,136 +2,177 @@ use alloc::vec::Vec;
 
 use super::LoadLaw;
 use super::circuit::Circuit;
-use super::device::{SourceMode, power_point, volt};
-use super::linear::NodalSystem;
+use super::device::SourceMode;
+use super::linear::{Eliminated, NodalSystem};
+use super::volts::{Volts, add, entry};
 use crate::error::SystemsError;
 
-/// Top voltages by which a constant-power load is sent down in one step when nothing
-/// holds it: farther than the least voltage it holds at.
-const COLLAPSE_TOPS: f64 = 2.0;
+/// Share of the currents that make up a sum within which the sum is rounding.
+const ROUNDING: f64 = 8.0 * f64::EPSILON;
+
+/// Most tries by which the largest share of the slopes is sought.
+const TRIES: u32 = 64;
+
+/// How far each try goes from the largest share known to be possible towards the
+/// smallest known not to be, as a part of the way. The upper end closes in on the
+/// limit much faster than the lower one, so the tries stay close to it.
+const NEARER: f64 = 0.9375;
+
+/// A step of the bus bars that something holds.
+pub(super) struct Fall {
+    /// How far each bus bar falls, V.
+    pub(super) fall_v: Vec<f64>,
+    /// Share of the slopes of the constant-power loads it was found with; 1.0 is
+    /// Newton's step.
+    pub(super) share: f64,
+    /// Whether nothing nearer to the solution can be found from where it starts: it is
+    /// Newton's step, or no larger share of the slopes gives a longer one.
+    pub(super) is_last: bool,
+    /// The equations it was found by.
+    pub(super) equations: Eliminated,
+}
 
 impl Circuit {
-    /// Writes the equations of the present states: ties, then resistances and
-    /// constant currents, then terminals, then constant-power loads, each kind in
-    /// the order of the network. True as second when a tangent was written.
-    ///
-    /// A constant-power load is its current at `volts`, and with `tangents` also the
-    /// fall of that current with the voltage of its bus bar: Newton's tangent.
-    fn assemble(&self, volts: &[f64], tangents: bool) -> (NodalSystem, bool) {
+    /// Current missing at each bus bar at the voltages `volts` with every element in
+    /// its present state, A: what leaves it less what comes. A figure within the
+    /// rounding of the currents it is made of is nothing.
+    pub(super) fn missing_a(&self, volts: &Volts) -> Vec<f64> {
+        let mut missing_a = alloc::vec![0.0; self.nodes];
+        let mut size_a = alloc::vec![0.0; self.nodes];
+        let mut leaves = |node: usize, current: f64| {
+            add(&mut missing_a, node, current);
+            add(&mut size_a, node, current.abs());
+        };
+        for tie in self.ties.iter().filter(|tie| tie.passes()) {
+            let current = tie.siemens * volts.across(tie.from, tie.to);
+            leaves(tie.from, current);
+            leaves(tie.to, -current);
+        }
+        for source in self.sources.iter().filter(|source| source.fed) {
+            leaves(source.node, -source.written_a(volts));
+        }
+        for sink in &self.sinks {
+            leaves(sink.node, sink.current_a(volts));
+        }
+        for (missing, size) in missing_a.iter_mut().zip(&size_a) {
+            if missing.abs() <= ROUNDING * size {
+                *missing = 0.0;
+            }
+        }
+        missing_a
+    }
+
+    /// The conductances of the present states: ties that pass, resistances and
+    /// terminals as a voltage behind a resistance.
+    fn conductances(&self) -> NodalSystem {
         let mut system = NodalSystem::new(self.nodes);
         for tie in self.ties.iter().filter(|tie| tie.passes()) {
             system.add_between(tie.from, tie.to, tie.siemens);
         }
         for sink in self.sinks.iter().filter(|sink| sink.draws()) {
-            match sink.law {
-                LoadLaw::Resistance { ohm } => {
-                    system.add_to_reference(sink.node, 1.0 / (ohm + sink.feeder_ohm));
-                }
-                LoadLaw::Current { ampere, .. } => system.add_injection(sink.node, -ampere),
-                LoadLaw::Power { .. } => {}
+            if let LoadLaw::Resistance { ohm } = sink.law {
+                system.add_to_reference(sink.node, 1.0 / (ohm + sink.feeder_ohm));
             }
         }
         for source in self.sources.iter().filter(|source| source.fed) {
-            match source.mode {
-                SourceMode::Thevenin => {
-                    system.add_to_reference(source.node, source.siemens);
-                    system.add_injection(source.node, source.siemens * source.open_circuit_v);
-                }
-                SourceMode::Limited => system.add_injection(source.node, source.limit_a),
-                SourceMode::Blocked => {}
+            if source.mode == SourceMode::Thevenin {
+                system.add_to_reference(source.node, source.siemens);
             }
         }
-        let mut sloped = false;
-        for sink in self.sinks.iter().filter(|sink| sink.draws()) {
-            let LoadLaw::Power { watt, .. } = sink.law else {
-                continue;
-            };
-            let bus_v = volt(volts, sink.node);
-            let (current, root) = power_point(watt, sink.feeder_ohm, bus_v);
-            if tangents && root > 0.0 {
-                let slope = current / root;
-                system.add_falling(sink.node, slope);
-                system.add_injection(sink.node, -(current + slope * bus_v));
-                sloped = true;
-            } else {
-                system.add_injection(sink.node, -current);
-            }
-        }
-        (system, sloped)
+        system
     }
 
-    /// The voltages the linear network of the present states has, for the bus bars
-    /// marked in `held`.
+    /// The step of the bus bars marked in `held` towards the solution of the present
+    /// states, with no more than the share `most` of the slopes of the constant-power
+    /// loads.
     ///
-    /// The tangents of constant-power loads take conductance off the bus bars. When
-    /// they take so much that the matrix is no longer positive definite, the present
-    /// states have no solution further down, and the way to the next limit is found
-    /// with the loads written as their currents alone, `plain`: that matrix is
-    /// positive definite whatever the loads. It is kept until a whole step has been
-    /// taken, so that a link at its limit is judged by one matrix on both sides of it.
-    pub(super) fn target(
+    /// With all of the slopes this is Newton's step. Newton's matrix is positive
+    /// definite at every voltage above a solution. Where it is not, the loads ask for
+    /// more than the present states can hold: as the voltages fall, the loads draw
+    /// more by more than the network brings. The slopes are then taken with the
+    /// largest share `s` at which the matrix `G - s·D` is still positive definite,
+    /// found by trying. What is missing after the step `y` is `(1 - s)·D·y` or more,
+    /// because the current of such a load rises ever faster as its voltage falls, so
+    /// no bus bar gets current to spare and no solution is passed. The nearer the
+    /// share comes to its limit the longer is the step, along the one direction in
+    /// which all the loads run away together, and it is made so long that an element
+    /// reaches a limit.
+    ///
+    /// `most` is under one where a step has just reached a limit without moving
+    /// anything: an element at its limit is judged by the same share in both of its
+    /// states, or it could be sent to and fro between them.
+    pub(super) fn fall(
         &self,
-        volts: &[f64],
+        volts: &Volts,
         held: &[bool],
-        plain: &mut bool,
-    ) -> Result<Vec<f64>, SystemsError> {
-        if !*plain {
-            let (system, sloped) = self.assemble(volts, true);
-            if let Some(target) = system.solve(held, volts) {
-                return Ok(target);
+        most: f64,
+        sweeps: &mut u32,
+    ) -> Result<Fall, SystemsError> {
+        let missing_a = self.missing_a(volts);
+        let conductances = self.conductances();
+        let slopes = self.slopes(volts);
+        let mut solve = |share: f64| {
+            *sweeps = sweeps.saturating_add(1);
+            let mut system = conductances.clone();
+            for &(node, siemens) in &slopes {
+                system.add_to_reference(node, -share * siemens);
             }
-            if !sloped {
-                return Err(lost());
-            }
-            *plain = true;
+            system.eliminate(held).map(|equations| Fall {
+                fall_v: equations.fall_v(&missing_a),
+                share,
+                is_last: share >= 1.0,
+                equations,
+            })
+        };
+        if let Some(fall) = solve(most) {
+            return Ok(fall);
         }
-        let (system, _) = self.assemble(volts, false);
-        let missing_a = system.missing_a(volts);
-        let target = system.solve(held, volts).ok_or_else(lost)?;
-        let reach = self.plain_reach(volts, held, &target, &missing_a);
-        let ends = volts.iter().zip(&target);
-        Ok(ends.map(|(from, to)| from + reach * (to - from)).collect())
+        let far_v = self.far_v();
+        let mut best = solve(0.0).ok_or_else(lost)?;
+        let mut high = most;
+        for _ in 0..TRIES {
+            if best.fall_v.iter().any(|fall_v| fall_v.abs() >= far_v) {
+                return Ok(best);
+            }
+            high = high.min(best.share + room_of_share(&best.fall_v, &missing_a, &slopes));
+            let share = best.share + NEARER * (high - best.share);
+            if share <= best.share {
+                break;
+            }
+            match solve(share) {
+                Some(fall) => best = fall,
+                None => high = share,
+            }
+        }
+        Ok(Fall {
+            is_last: true,
+            ..best
+        })
     }
 
-    /// How many times the plain step from `volts` to `target` may be taken at once
-    /// without passing the solution; one at least.
-    ///
-    /// The step takes away the current `missing_a` that is missing at each bus bar,
-    /// and brings back what the constant-power loads draw more at the lower voltage:
-    /// their slope times the fall, or more, since their current rises ever faster.
-    /// The solution is not passed while no bus bar has current to spare. Where the
-    /// loads bring back all that was missing, that is so however far the step goes,
-    /// and it is taken so far that one of them comes under its least voltage. Without
-    /// this the descent would creep where the loads almost hold.
-    fn plain_reach(&self, volts: &[f64], held: &[bool], target: &[f64], missing_a: &[f64]) -> f64 {
-        let mut back_a = alloc::vec![0.0; self.nodes];
-        let mut most_v: f64 = 0.0;
-        for sink in self.sinks.iter().filter(|sink| sink.draws()) {
-            let LoadLaw::Power { watt, .. } = sink.law else {
-                continue;
-            };
-            let bus_v = volt(volts, sink.node);
-            let fall_v = bus_v - volt(target, sink.node);
-            let (current, root) = power_point(watt, sink.feeder_ohm, bus_v);
-            if let Some(slot) = back_a.get_mut(sink.node)
-                && root > 0.0
-            {
-                *slot += current / root * fall_v;
-            }
-            most_v = most_v.max(fall_v);
-        }
-        let far = COLLAPSE_TOPS * self.top_v / most_v;
-        let bus_bars = missing_a.iter().zip(&back_a).zip(held);
-        let reach = bus_bars
-            .filter(|&((&missing, &back), &is_held)| is_held && missing > back)
-            .map(|((missing, back), _)| missing / (missing - back))
-            .fold(far, f64::min);
-        if reach.is_finite() {
-            reach.max(1.0)
-        } else {
-            1.0
-        }
+    /// The fall of the current of each constant-power load with the voltage of its bus
+    /// bar at `volts`, S, with the node of the bus bar.
+    fn slopes(&self, volts: &Volts) -> Vec<(usize, f64)> {
+        let sinks = self.sinks.iter().filter(|sink| sink.draws());
+        sinks
+            .filter_map(|sink| Some((sink.node, sink.slope(volts)?)))
+            .collect()
     }
+}
+
+/// How much larger than the share `s` that the step `fall_v` was found with the share
+/// of the slopes can be at the most: `y·F / y·D·y` for the step `y` with
+/// `(G - s·D)·y = F`, because `y·(G - r·D)·y` is above zero wherever `G - r·D` is
+/// positive definite.
+fn room_of_share(fall_v: &[f64], missing_a: &[f64], slopes: &[(usize, f64)]) -> f64 {
+    let given = fall_v.iter().zip(missing_a);
+    let given: f64 = given.map(|(fall_v, missing)| fall_v * missing).sum();
+    let drawn = slopes.iter().map(|&(node, siemens)| {
+        let fall_v = entry(fall_v, node);
+        siemens * fall_v * fall_v
+    });
+    let room = given / drawn.sum::<f64>();
+    if room >= 0.0 { room } else { f64::INFINITY }
 }
 
 /// The error for a network whose equations the arithmetic cannot solve.

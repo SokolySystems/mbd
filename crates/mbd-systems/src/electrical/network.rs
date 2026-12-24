@@ -30,19 +30,24 @@
 //!    gives nor takes current is left out.
 //! 3. Descend. Each step writes the linear network of the states the elements are in,
 //!    a constant-power load as its current and Newton's tangent at the present
-//!    voltages, and solves it by Gaussian elimination, the bus bars in the order they
-//!    were added. The voltages then move towards that solution along a straight line,
-//!    but only as far as the first limit that any element reaches on the way: a
-//!    one-way link at no current, a terminal at its limit current or at no current.
-//!    Only what reached its limit changes state, and the next step starts there. A
-//!    step that reaches no limit ends the descent; with constant-power loads it is
-//!    taken again until it no longer moves the voltages. Where these loads ask for
-//!    more than the present states can hold there is no such solution: the voltages
-//!    then follow the loads down to the next limit. Bus bars that nothing
-//!    holds, with no terminal under its limit and no resistance on them, are moved
-//!    before the others: they rise or fall with the current left over on them until an
-//!    element reaches a limit, and with none left over they come down until a link
-//!    feeds them or they reach 0 V.
+//!    voltages, and solves it by Gaussian elimination for the fall that the current
+//!    missing at each bus bar asks for, the bus bars in the order they were added. The
+//!    voltages then move along a straight line, but only as far as the first limit
+//!    that any element reaches on the way: a one-way link at no current, a terminal at
+//!    its limit current or at no current. Only what reached its limit changes state,
+//!    and the next step starts there. A step that reaches no limit ends the descent;
+//!    with constant-power loads it is taken again until it no longer moves the
+//!    voltages. What rounding left of a step is taken away before any element is
+//!    judged. Where the loads ask for more than the present states can hold there
+//!    is no such solution. The tangents are then taken with the largest share of their
+//!    slope that still leaves one: such a step passes no solution, and it leads all
+//!    the bus bars together the way the loads run away, down to the next limit. Bus
+//!    bars that nothing holds, with no terminal under its limit and no resistance on
+//!    them, are moved before the others: they rise or fall with the current left over
+//!    on them until an element reaches a limit, and with none left over they come down
+//!    until a link feeds them or they reach 0 V. A one-way link that leads away from
+//!    bus bars on which nothing gives current does not conduct, however small the load
+//!    there is.
 //! 4. Shed. A constant-current or constant-power load holds only while its bus bar
 //!    stands at or above the voltage that leaves it its least voltage past its feeder.
 //!    The voltages of a descent stand at or above the solution, so the first load
@@ -57,15 +62,24 @@
 //! 5. Report. Currents and powers are read off the voltages found by the law of each
 //!    element alone. They are then checked: every figure finite, every bus bar between
 //!    0 V and the voltage of the start, no load under its least voltage, and at every
-//!    bus bar no more current left over than a microampere and one part in 10⁹ of the
+//!    bus bar no more current left over than a picoampere and one part in 10⁹ of the
 //!    currents that meet there. A result that fails a check is an error. So is a
 //!    descent that takes more than 64 steps and 16 for each closed tie, terminal and
 //!    load, and a conductance out of the range of the arithmetic.
 //!
-//! The current of a tie is read off the difference of two voltages. Ties from 10⁻⁷ ohm
-//! up are solved. In one of 10⁻⁹ ohm the last digit of a voltage stands for some
-//! microamperes, and the check may refuse the result; no contactor or cable is that
-//! good.
+//! # What is solved
+//!
+//! The voltages are kept to twice the digits of one number, so that the current of a
+//! tie can be read off the difference of two of them. A solve gives an answer up to
+//! 800 V for every mixture of ties, feeders and terminals from 10⁻¹² to 10¹² ohm with
+//! loads from nothing to a thousand amperes. Where a resistance lies outside that
+//! range the solve may refuse the network, and does so when the currents miss the
+//! bounds above. As a load goes to nothing, the voltages go to those without it.
+//!
+//! How near constant-power loads are to the most their network can carry is no reason
+//! to refuse it: they hold or one of them is shed. The voltages reported are rounded
+//! to one number each. The current of a tie of micro-ohms is that of its branch, not
+//! their difference over its resistance.
 //!
 //! A solve therefore ends for every input, with a settled solution or with an error
 //! and the network unchanged, and the same input gives the same bits.
@@ -83,6 +97,7 @@ mod linear;
 mod loose;
 mod path;
 mod solve;
+mod volts;
 
 /// A bus bar of a direct-current network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -214,7 +229,7 @@ pub struct BranchSpec {
     /// Bus bar at the other end; the same bus bar as `from` for a feeder.
     pub to: BusId,
     /// Resistance of the closed branch, ohm: above zero for a tie, zero or more for a
-    /// feeder. A solve may refuse a tie of less than 10⁻⁷ ohm.
+    /// feeder. A solve may refuse a tie of less than 10⁻¹² ohm.
     pub resistance_ohm: f64,
     /// Which way it passes current; a feeder is a [`BranchKind::Link`].
     pub kind: BranchKind,
@@ -283,7 +298,7 @@ pub struct NetworkSolution {
     /// Power each load takes at its own end of its feeder, W, in the order the loads
     /// were given.
     pub load_power_w: Vec<f64>,
-    /// Linear solves made.
+    /// Linear solves made, the trials for a step past what the loads leave included.
     pub sweeps: u32,
     /// Whether every link, terminal and load agrees with the voltages reported.
     /// Always true: a solve that cannot bring them to agree is an error and gives
@@ -395,10 +410,11 @@ impl ElectricalNetwork {
     /// Each terminal and each load names its own feeder, and a feeder carries one of
     /// them. The solution returned is settled: every one-way link, current limit and
     /// load agrees with its voltages, and the currents at every bus bar add up to
-    /// nothing within a microampere and one part in 10⁹ of them. The currents found are also written to the branch states. A network
-    /// that cannot be brought to that within the bounded work of a solve is refused
-    /// with [`SystemsError::Rejected`]. Nothing is changed when the input or the
-    /// network is refused, and the same input gives the same bits.
+    /// nothing within a picoampere and one part in 10⁹ of them. The currents found are
+    /// also written to the branch states. A network that cannot be brought to that
+    /// within the bounded work of a solve is refused with [`SystemsError::Rejected`];
+    /// see the module for the networks that are solved. Nothing is changed when the
+    /// input or the network is refused, and the same input gives the same bits.
     pub fn solve(
         &mut self,
         terminals: &[SourceTerminal],

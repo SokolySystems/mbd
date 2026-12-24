@@ -2,18 +2,18 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::circuit::Circuit;
-use super::device::volt;
 use super::path::Descent;
+use super::volts::{Volts, add};
 use super::{ElectricalNetwork, NetworkLoad, NetworkSolution, SourceTerminal};
 use crate::error::SystemsError;
 
 /// Share of the currents that meet at a bus bar which may be left over there.
 const KIRCHHOFF_SHARE: f64 = 1.0e-9;
 
-/// Current that may be left over at a bus bar whatever meets there, A: a
-/// microampere, far under any current a host reads and far above the rounding of a
-/// network whose conductances the arithmetic can tell apart.
-const KIRCHHOFF_FLOOR_A: f64 = 1.0e-6;
+/// Current that may be left over at a bus bar whatever meets there, A: a picoampere,
+/// far under any current a host reads and far above the rounding of a network whose
+/// conductances the arithmetic can tell apart.
+const KIRCHHOFF_FLOOR_A: f64 = 1.0e-12;
 
 /// Share of a voltage by which a bus bar may stand outside a bound it has.
 const BOUND_SHARE: f64 = 1.0e-9;
@@ -53,7 +53,7 @@ pub(super) fn solve(
             .buses
             .iter()
             .copied()
-            .zip(volts.iter().copied())
+            .zip(volts.rounded().iter().copied())
             .collect(),
         branch_current_a: network
             .branches
@@ -79,7 +79,7 @@ impl Circuit {
     fn shed_until_it_holds(
         &mut self,
         sweeps: &mut u32,
-    ) -> Result<(Vec<f64>, Vec<usize>), SystemsError> {
+    ) -> Result<(Volts, Vec<usize>), SystemsError> {
         let mut shed = Vec::new();
         for _ in 0..=self.sinks.len() {
             let mut volts = self.start();
@@ -110,7 +110,7 @@ impl Circuit {
     /// can be added alone.
     fn take_back(
         &mut self,
-        volts: &mut Vec<f64>,
+        volts: &mut Volts,
         shed: &[usize],
         sweeps: &mut u32,
     ) -> Result<(), SystemsError> {
@@ -118,7 +118,7 @@ impl Circuit {
             let Some(sink) = self.sinks.get(place) else {
                 continue;
             };
-            if volt(volts, sink.node) < sink.critical_v {
+            if volts.at(sink.node) < sink.critical_v {
                 continue;
             }
             let before = self.clone();
@@ -137,7 +137,7 @@ impl Circuit {
     /// The current of every branch and terminal and the power of every load at
     /// `volts`, each from the law of its element alone, whatever state the element
     /// was written in.
-    fn figures(&self, volts: &[f64], branches: usize) -> Figures {
+    fn figures(&self, volts: &Volts, branches: usize) -> Figures {
         let mut figures = Figures {
             branch_a: alloc::vec![0.0; branches],
             terminal_a: alloc::vec![0.0; self.sources.len()],
@@ -164,10 +164,11 @@ impl Circuit {
     fn check(
         &self,
         network: &ElectricalNetwork,
-        volts: &[f64],
+        volts: &Volts,
         figures: &Figures,
     ) -> Result<(), SystemsError> {
         let all = volts
+            .rounded()
             .iter()
             .chain(&figures.branch_a)
             .chain(&figures.terminal_a)
@@ -176,7 +177,7 @@ impl Circuit {
             return Err(refused(String::from("a figure is not finite")));
         }
         let slack_v = BOUND_SHARE * self.top_v;
-        for (node, &bus_v) in volts.iter().enumerate() {
+        for (node, &bus_v) in volts.rounded().iter().enumerate() {
             let top_v = if self.is_live(node) { self.top_v } else { 0.0 };
             if bus_v < -slack_v || bus_v > top_v + slack_v {
                 let bus = network.buses.get(node).map_or(0, |id| id.0);
@@ -186,7 +187,7 @@ impl Circuit {
             }
         }
         for sink in self.sinks.iter().filter(|sink| sink.draws()) {
-            if volt(volts, sink.node) < sink.critical_v * (1.0 - BOUND_SHARE) {
+            if volts.at(sink.node) < sink.critical_v * (1.0 - BOUND_SHARE) {
                 return Err(refused(String::from(
                     "a load is held under its least voltage",
                 )));
@@ -201,7 +202,7 @@ impl Circuit {
     fn check_kirchhoff(
         &self,
         network: &ElectricalNetwork,
-        volts: &[f64],
+        volts: &Volts,
     ) -> Result<(), SystemsError> {
         let mut left_a = alloc::vec![0.0; self.nodes];
         let mut size_a = alloc::vec![0.0; self.nodes];
@@ -238,13 +239,6 @@ impl Circuit {
 fn refused(what: String) -> SystemsError {
     SystemsError::Rejected {
         detail: alloc::format!("the network did not settle: {what}"),
-    }
-}
-
-/// Adds `value` to the entry `index` of `values`.
-fn add(values: &mut [f64], index: usize, value: f64) {
-    if let Some(slot) = values.get_mut(index) {
-        *slot += value;
     }
 }
 

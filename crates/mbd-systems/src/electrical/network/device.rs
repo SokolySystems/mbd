@@ -1,22 +1,26 @@
 use super::LoadLaw;
+use super::volts::{Volts, entry};
 
-/// Share of the two figures compared inside which an element keeps the state it has,
-/// so that rounding at a limit cannot switch it to and fro.
-const BAND: f64 = 1.0e-12;
+/// Share of the voltages compared by which a load may stand under its least voltage,
+/// so that one that needs just what it gets holds.
+const LOAD_BAND: f64 = 1.0e-12;
+
+/// Share of its limit by which a terminal may be asked for more before it stands at
+/// the limit, so that one that is asked for just its limit gives it.
+const LIMIT_BAND: f64 = 1.0e-12;
+
+/// Share of two falls within which their difference is rounding.
+const FALL_ROUNDING: f64 = 8.0 * f64::EPSILON;
 
 /// Bands above its own voltage at which a terminal that only takes current grips
 /// again. It lets go one band above, where it still takes next to nothing, so the two
 /// stand two bands apart.
 const GRIP_BANDS: f64 = 3.0;
 
-/// Width of the band about a limit between the figures `first` and `second`.
-pub(super) fn band(first: f64, second: f64) -> f64 {
-    BAND * (first.abs() + second.abs())
-}
-
-/// Voltage of `node`, 0.0 for a node the network does not have.
-pub(super) fn volt(volts: &[f64], node: usize) -> f64 {
-    volts.get(node).copied().unwrap_or(0.0)
+/// Width of the band about the least voltage of a load that needs `critical_v` on a
+/// bus bar at `bus_v`.
+pub(super) fn load_band_v(critical_v: f64, bus_v: f64) -> f64 {
+    LOAD_BAND * (critical_v.abs() + bus_v.abs())
 }
 
 /// Share of a step at which a figure reaches its limit, when it stands `gap` from the
@@ -28,6 +32,35 @@ fn reach(gap: f64, rate: f64) -> Option<f64> {
         (at <= 1.0).then_some(at.max(0.0))
     } else {
         None
+    }
+}
+
+/// How far the state of an element reaches from where its voltages stand, V: under
+/// zero where the state does not agree with them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Room {
+    /// How far the voltage that switches it may fall.
+    falling_v: f64,
+    /// How far it may rise.
+    rising_v: f64,
+}
+
+impl Room {
+    /// Share of a step that raises the voltage by `rise_v` at which the state ends.
+    fn crossing(self, rise_v: f64) -> Option<f64> {
+        reach(self.falling_v, -rise_v).or_else(|| reach(self.rising_v, rise_v))
+    }
+
+    /// Which way the voltage has gone over a limit of the state, as a rise of one
+    /// volt up or down; `None` where the state agrees with it.
+    fn over(self) -> Option<f64> {
+        if self.falling_v < 0.0 {
+            Some(-1.0)
+        } else if self.rising_v < 0.0 {
+            Some(1.0)
+        } else {
+            None
+        }
     }
 }
 
@@ -56,8 +89,8 @@ impl Tie {
 
     /// Current from `from` to `to` at the voltages `volts`, A: Ohm's law, and for a
     /// one-way link nothing backwards.
-    pub(super) fn current_a(&self, volts: &[f64]) -> f64 {
-        let current = self.siemens * (volt(volts, self.from) - volt(volts, self.to));
+    pub(super) fn current_a(&self, volts: &Volts) -> f64 {
+        let current = self.siemens * volts.across(self.from, self.to);
         if self.one_way {
             current.max(0.0)
         } else {
@@ -65,23 +98,38 @@ impl Tie {
         }
     }
 
+    /// Room of the voltage across a one-way link: a conducting one ends at no current,
+    /// a blocked one with its `from` above its `to`. A link both ways has no states.
+    fn room(&self, volts: &Volts, band: f64) -> Room {
+        let across_v = volts.across(self.from, self.to);
+        let band_v = band * (volts.at(self.from).abs() + volts.at(self.to).abs());
+        let mut room = Room {
+            falling_v: f64::INFINITY,
+            rising_v: f64::INFINITY,
+        };
+        if self.one_way && self.conducting {
+            room.falling_v = across_v + band_v;
+        } else if self.one_way {
+            room.rising_v = band_v - across_v;
+        }
+        room
+    }
+
     /// Share of the step `step` from `volts` at which a one-way link reaches the end
-    /// of its state: a conducting one no current, a blocked one a `from` above its
-    /// `to`.
-    pub(super) fn crossing(&self, volts: &[f64], step: &[f64]) -> Option<f64> {
-        if !self.one_way {
+    /// of its state.
+    pub(super) fn crossing(&self, volts: &Volts, step: &[f64], band: f64) -> Option<f64> {
+        let (from_v, to_v) = (entry(step, self.from), entry(step, self.to));
+        let rise_v = from_v - to_v;
+        // Two bus bars that move together stay as they stand.
+        if rise_v.abs() <= FALL_ROUNDING * (from_v.abs() + to_v.abs()) {
             return None;
         }
-        let from_v = volt(volts, self.from);
-        let to_v = volt(volts, self.to);
-        let across_v = from_v - to_v;
-        let rise_v = volt(step, self.from) - volt(step, self.to);
-        let band_v = band(from_v, to_v);
-        if self.conducting {
-            reach(across_v + band_v, -rise_v)
-        } else {
-            reach(band_v - across_v, rise_v)
-        }
+        self.room(volts, band).crossing(rise_v)
+    }
+
+    /// Whether the voltages `volts` do not agree with its state.
+    pub(super) fn is_wrong(&self, volts: &Volts, band: f64) -> bool {
+        self.room(volts, band).over().is_some()
     }
 }
 
@@ -120,14 +168,10 @@ pub(super) struct Source {
 }
 
 impl Source {
-    /// Bus-bar voltage at which it gives just its limit, V; no voltage is that low
-    /// for a terminal without limit.
-    fn knee_v(&self) -> f64 {
-        if self.limit_a.is_finite() {
-            self.open_circuit_v - self.limit_a / self.siemens
-        } else {
-            f64::NEG_INFINITY
-        }
+    /// What it loses inside when it gives just its limit, V; without end for a
+    /// terminal without limit.
+    fn limit_drop_v(&self) -> f64 {
+        self.limit_a / self.siemens
     }
 
     /// Whether it can give current at all.
@@ -135,26 +179,46 @@ impl Source {
         self.limit_a > 0.0
     }
 
+    /// Whether it may be giving current in its state: it can, and it is not blocked.
+    pub(super) fn may_give(&self) -> bool {
+        self.fed && self.gives() && self.mode != SourceMode::Blocked
+    }
+
+    /// Whether its bus bar stands under its own voltage.
+    pub(super) fn is_above(&self, volts: &Volts) -> bool {
+        volts.under(self.open_circuit_v, self.node) > 0.0
+    }
+
     /// Puts it in the state it has with its bus bar at `top_v`.
     pub(super) fn start(&mut self, top_v: f64) {
-        let band_v = band(self.open_circuit_v, top_v);
-        self.mode = if !self.accepts && top_v > self.open_circuit_v + band_v {
+        let drop_v = self.open_circuit_v - top_v;
+        self.mode = if !self.accepts && drop_v < 0.0 {
             SourceMode::Blocked
-        } else if top_v < self.knee_v() - band_v {
+        } else if drop_v > self.limit_drop_v() {
             SourceMode::Limited
         } else {
             SourceMode::Thevenin
         };
     }
 
+    /// Current it gives its bus bar at the voltages `volts` in the state it is written
+    /// in, A.
+    pub(super) fn written_a(&self, volts: &Volts) -> f64 {
+        match self.mode {
+            SourceMode::Thevenin => self.siemens * volts.under(self.open_circuit_v, self.node),
+            SourceMode::Limited => self.limit_a,
+            SourceMode::Blocked => 0.0,
+        }
+    }
+
     /// Current it gives its bus bar at the voltages `volts`, A: its voltage behind
     /// its resistance, no more than its limit, and nothing inwards unless it accepts
     /// current.
-    pub(super) fn current_a(&self, volts: &[f64]) -> f64 {
+    pub(super) fn current_a(&self, volts: &Volts) -> f64 {
         if !self.fed {
             return 0.0;
         }
-        let current = self.siemens * (self.open_circuit_v - volt(volts, self.node));
+        let current = self.siemens * volts.under(self.open_circuit_v, self.node);
         let current = current.min(self.limit_a);
         if self.accepts {
             current
@@ -163,42 +227,56 @@ impl Source {
         }
     }
 
-    /// Share of the step `step` from `volts` at which it reaches the end of its
-    /// state.
-    pub(super) fn crossing(&self, volts: &[f64], step: &[f64]) -> Option<f64> {
-        if !self.fed {
-            return None;
-        }
-        let bus_v = volt(volts, self.node);
-        let rise_v = volt(step, self.node);
-        let band_v = band(self.open_circuit_v, bus_v);
-        let knee_v = self.knee_v();
+    /// Room of the voltage of its bus bar in its state.
+    fn room(&self, volts: &Volts, band: f64) -> Room {
+        let drop_v = volts.under(self.open_circuit_v, self.node);
+        let band_v = band * (self.open_circuit_v + volts.at(self.node).abs());
+        let limit_v = self.limit_drop_v();
+        let mut room = Room {
+            falling_v: f64::INFINITY,
+            rising_v: f64::INFINITY,
+        };
         match self.mode {
-            SourceMode::Blocked => reach(bus_v - self.open_circuit_v + band_v, -rise_v),
-            SourceMode::Thevenin if rise_v > 0.0 => {
-                if self.accepts {
-                    None
-                } else {
-                    reach(self.open_circuit_v + band_v - bus_v, rise_v)
-                }
-            }
+            SourceMode::Blocked => room.falling_v = band_v - drop_v,
             SourceMode::Thevenin => {
                 // One that gives nothing lets go as soon as it takes nothing.
-                let edge_v = if self.gives() {
-                    knee_v - band_v
+                room.falling_v = if self.gives() {
+                    limit_v * (1.0 + LIMIT_BAND) - drop_v + band_v
                 } else {
-                    knee_v + band_v
+                    -drop_v - band_v
                 };
-                reach(bus_v - edge_v, -rise_v)
+                if !self.accepts {
+                    room.rising_v = drop_v + band_v;
+                }
             }
             SourceMode::Limited => {
-                let edge_v = if self.gives() {
-                    knee_v + band_v
+                room.rising_v = if self.gives() {
+                    drop_v - limit_v + band_v
                 } else {
-                    knee_v + GRIP_BANDS * band_v
+                    drop_v + GRIP_BANDS * band_v
                 };
-                reach(edge_v - bus_v, rise_v)
             }
+        }
+        room
+    }
+
+    /// Share of the step `step` from `volts` at which it reaches the end of its
+    /// state.
+    pub(super) fn crossing(&self, volts: &Volts, step: &[f64], band: f64) -> Option<f64> {
+        if self.fed {
+            self.room(volts, band).crossing(entry(step, self.node))
+        } else {
+            None
+        }
+    }
+
+    /// Which way its bus bar at `volts` has left its state, as a rise of one volt up
+    /// or down; `None` where the two agree.
+    pub(super) fn over(&self, volts: &Volts, band: f64) -> Option<f64> {
+        if self.fed {
+            self.room(volts, band).over()
+        } else {
+            None
         }
     }
 
@@ -245,36 +323,77 @@ impl Sink {
     }
 
     /// Current it takes from its bus bar at the voltages `volts`, A.
-    pub(super) fn current_a(&self, volts: &[f64]) -> f64 {
+    pub(super) fn current_a(&self, volts: &Volts) -> f64 {
         if !self.draws() {
             return 0.0;
         }
-        let bus_v = volt(volts, self.node);
         match self.law {
-            LoadLaw::Resistance { ohm } => bus_v / (ohm + self.feeder_ohm),
+            LoadLaw::Resistance { ohm } => volts.at(self.node) / (ohm + self.feeder_ohm),
             LoadLaw::Current { ampere, .. } => ampere,
-            LoadLaw::Power { watt, .. } => power_point(watt, self.feeder_ohm, bus_v).0,
+            LoadLaw::Power { watt, .. } => self.power_point(watt, volts).0,
+        }
+    }
+
+    /// Fall of the current of a constant-power load for each volt its bus bar rises
+    /// at `volts`, S; `None` for a load of another law.
+    pub(super) fn slope(&self, volts: &Volts) -> Option<f64> {
+        let LoadLaw::Power { watt, .. } = self.law else {
+            return None;
+        };
+        let (current, root_v) = self.power_point(watt, volts);
+        (root_v > 0.0).then_some(current / root_v)
+    }
+
+    /// Current of a constant-power load of `watt` at the voltages `volts` and the
+    /// square root in its formula.
+    ///
+    /// Behind a feeder of resistance `R` a load of power `P` takes the current `I` with
+    /// `R·I² − V·I + P = 0`: `I = 2P / (V + √(V² − 4RP))`, and `dI/dV = −I / √(V² − 4RP)`.
+    /// The root is that of `(V − 2√(RP))·(V + 2√(RP))`, which keeps its digits where
+    /// it is small. Where it does not exist it is taken as zero, which is the current
+    /// at the lowest voltage the load can hold at.
+    fn power_point(&self, watt: f64, volts: &Volts) -> (f64, f64) {
+        let bus_v = volts.at(self.node);
+        let lowest_v = 2.0 * libm::sqrt(self.feeder_ohm * watt);
+        let above_v = -volts.under(lowest_v, self.node);
+        let root_v = libm::sqrt((above_v * (bus_v + lowest_v)).max(0.0));
+        let sum_v = bus_v + root_v;
+        if sum_v > 0.0 {
+            (2.0 * watt / sum_v, root_v)
+        } else {
+            (0.0, root_v)
         }
     }
 
     /// Power it takes at its own end of its feeder, W.
-    pub(super) fn power_w(&self, volts: &[f64]) -> f64 {
+    pub(super) fn power_w(&self, volts: &Volts) -> f64 {
         let current = self.current_a(volts);
-        (volt(volts, self.node) - current * self.feeder_ohm) * current
+        (volts.at(self.node) - current * self.feeder_ohm) * current
+    }
+
+    /// How far its bus bar stands above the least voltage it holds at, with the band
+    /// about it, V.
+    fn above_v(&self, volts: &Volts) -> f64 {
+        let above_v = -volts.under(self.critical_v, self.node);
+        above_v + load_band_v(self.critical_v, volts.at(self.node))
+    }
+
+    /// Whether it is taken as drawing with its bus bar under the least voltage it holds
+    /// at.
+    pub(super) fn is_under(&self, volts: &Volts) -> bool {
+        self.draws() && !self.is_resistance() && self.above_v(volts) < 0.0
     }
 
     /// Share of the step `step` from `volts` at which its bus bar comes under the
     /// least voltage it holds at; 0.0 when it stands under it already.
-    pub(super) fn crossing(&self, volts: &[f64], step: &[f64]) -> Option<f64> {
+    pub(super) fn crossing(&self, volts: &Volts, step: &[f64]) -> Option<f64> {
         if !self.draws() || self.is_resistance() {
             return None;
         }
-        let bus_v = volt(volts, self.node);
-        let band_v = band(self.critical_v, bus_v);
-        if bus_v < self.critical_v - band_v {
+        if self.is_under(volts) {
             return Some(0.0);
         }
-        reach(bus_v - self.critical_v + band_v, -volt(step, self.node))
+        reach(self.above_v(volts), -entry(step, self.node))
     }
 }
 
@@ -298,23 +417,5 @@ pub(super) fn critical_v(law: LoadLaw, feeder_ohm: f64) -> f64 {
                 2.0 * libm::sqrt(loss)
             }
         }
-    }
-}
-
-/// Current of a constant-power load and the square root in its formula, at the bus-bar
-/// voltage `bus_v`.
-///
-/// Behind a feeder of resistance `R` a load of power `P` takes the current `I` with
-/// `R·I² − V·I + P = 0`: `I = 2P / (V + √(V² − 4RP))`, and `dI/dV = −I / √(V² − 4RP)`.
-/// Where the root does not exist it is taken as zero, which is the current at the
-/// lowest voltage the load can hold at.
-pub(super) fn power_point(watt: f64, feeder_ohm: f64, bus_v: f64) -> (f64, f64) {
-    let under_root = (bus_v * bus_v - 4.0 * feeder_ohm * watt).max(0.0);
-    let root = libm::sqrt(under_root);
-    let sum = bus_v + root;
-    if sum > 0.0 {
-        (2.0 * watt / sum, root)
-    } else {
-        (0.0, root)
     }
 }
