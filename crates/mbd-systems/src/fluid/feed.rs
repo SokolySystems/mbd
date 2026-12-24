@@ -177,7 +177,10 @@ pub struct FeedInput<'a> {
 /// Behind a closed shut-off valve, or with no tank that can feed, both the pressure and
 /// the flow are zero. A step of no duration delivers nothing.
 ///
-/// Outputs are in the order of [`FeedSystemSpec::lines`].
+/// Outputs are in the order of [`FeedSystemSpec::lines`]. What a line is given and what
+/// a tank is left with do not depend on that order, nor on the order of the pumps, the
+/// crossfeeds, the demands or the tanks of the network, to the last bit: every sum is
+/// taken in the order of the line and tank identifiers.
 pub fn step_feed(
     spec: &FeedSystemSpec,
     network: &mut FluidNetwork,

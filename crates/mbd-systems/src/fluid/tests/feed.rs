@@ -13,7 +13,9 @@ use crate::fluid::{
 
 mod books;
 mod carry;
+mod copy;
 mod division;
+mod order;
 
 const TANK_A: TankId = TankId(1);
 const TANK_B: TankId = TankId(2);

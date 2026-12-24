@@ -34,6 +34,10 @@ pub(super) struct Settled {
 
 impl<'a> Junction<'a> {
     /// The junction of the lines whose group is led by line `leader`.
+    ///
+    /// Its lines and its tanks are kept in the order of their identifiers. Every sum
+    /// over them is taken in that order, so the order in which an arrangement lists its
+    /// lines does not reach the last bit of a result.
     pub(super) fn of_group(
         spec: &'a FeedSystemSpec,
         input: &'a FeedInput<'a>,
@@ -42,13 +46,15 @@ impl<'a> Junction<'a> {
         leader: usize,
     ) -> Self {
         let in_group = branches.iter().filter(|branch| branch.group == leader);
-        let lines: Vec<Branch> = in_group.copied().collect();
+        let mut lines: Vec<Branch> = in_group.copied().collect();
+        lines.sort_by_key(|line| line.id);
         let mut tanks = Vec::new();
         for (index, source) in sources.iter().enumerate() {
             if source.usable_kg > 0.0 && lines.iter().any(|line| line.source == index) {
                 tanks.push(*source);
             }
         }
+        tanks.sort_by_key(|tank| tank.tank);
         Self {
             spec,
             input,

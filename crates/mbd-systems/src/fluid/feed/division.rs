@@ -28,6 +28,8 @@ pub(super) struct Source {
 /// A line as the feed sees it during one step.
 #[derive(Clone, Copy)]
 pub(super) struct Branch {
+    /// Identifier of the line.
+    pub(super) id: u16,
     /// Place of the line in the arrangement and in the outputs.
     pub(super) place: usize,
     /// Index of the line's tank among the sources.
@@ -167,6 +169,7 @@ fn gather_branches(
             _ => 0.0,
         };
         branches.push(Branch {
+            id: line.id,
             place,
             source,
             group: place,
