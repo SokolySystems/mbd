@@ -164,7 +164,8 @@ pub struct OpenCentreInput<'a> {
 /// What an open-centre circuit shows after a step.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenCentreOutput {
-    /// Pressure at the pumps' outlet, Pa.
+    /// Pressure of the circuit, Pa: what the pumps deliver into, after their check
+    /// valves. A pump that cannot hold it has less at its own outlet.
     pub pressure_pa: f64,
     /// Flow each pump delivers, m³/s, in the order of the pumps.
     pub pump_flow_m3_s: Vec<f64>,
