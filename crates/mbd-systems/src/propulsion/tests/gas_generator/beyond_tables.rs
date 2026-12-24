@@ -180,3 +180,50 @@ fn however_much_fuel_is_given_the_rotor_settles() {
     assert!((report.gas_k - (INLET_K + 1600.0)).abs() < 1e-9);
     assert!(report.acceleration_rad_s2.abs() < 1e-6);
 }
+
+#[test]
+fn the_flattest_tables_accepted_still_bound_the_rotor() {
+    // Drag and sustaining fuel that end as flat as `validate` lets them: over their last
+    // segment they rise half as steeply as a line from rest to their last point.
+    let mut spec = small_core();
+    spec.drag_nm = table(&[(0.0, 1.0), (0.5, 36.0), (1.0, 48.0)]);
+    spec.sustain_fuel_kg_s = table(&[(0.0, 0.01), (0.5, 0.093_75), (1.0, 0.125)]);
+    assert!(spec.validate().is_ok());
+
+    // Twice what the last point takes, as fuel, as torque and as half of each, goes to
+    // 2 * 2 - 1 = 3 times the speed of the last point and no further; three times, which
+    // the air here only allows as torque, to 5 times. The rotor closes in with a time
+    // constant of 12.5 s; it is given ten minutes.
+    for (fuel_kg_s, shaft_torque_nm, bound) in [
+        (0.25, 0.0, 3.0),
+        (0.0, 96.0, 3.0),
+        (0.125, 48.0, 3.0),
+        (0.0, 144.0, 5.0),
+    ] {
+        let mut state = at_the_last_point(true);
+        let input = GasGeneratorStepInput {
+            fuel_kg_s,
+            shaft_torque_nm,
+            ..nothing_given()
+        };
+        let (report, top_rad_s) = advance(&spec, &mut state, &input, 5 * TWO_MINUTES);
+        let speed_fraction = state.speed_rad_s / spec.full_speed_rad_s;
+        assert!(
+            (speed_fraction - bound).abs() < 1e-9,
+            "{fuel_kg_s} kg/s and {shaft_torque_nm} N·m: speed fraction {speed_fraction}"
+        );
+        assert!(top_rad_s <= bound * spec.full_speed_rad_s + 1e-6);
+        assert!(report.acceleration_rad_s2.abs() < 1e-6);
+    }
+
+    // Steeper tables settle lower: the small core on two and a half times the fuel of its
+    // last point at 2 times that speed, where the flattest would let it go to 4.
+    let spec = small_core();
+    let mut state = at_the_last_point(true);
+    let input = GasGeneratorStepInput {
+        fuel_kg_s: 0.3,
+        ..nothing_given()
+    };
+    advance(&spec, &mut state, &input, TWO_MINUTES);
+    assert!((state.speed_rad_s / spec.full_speed_rad_s - 2.0).abs() < 1e-9);
+}

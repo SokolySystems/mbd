@@ -19,13 +19,20 @@ pub const MAX_GAS_RISE_K: f64 = 2_000.0;
 /// `full_speed_rad_s`. Below its first point each holds its first value.
 ///
 /// Above their last point the drag and the sustaining fuel go on along their last
-/// segment, which must rise. That rise is what holds the rotor above the tables: given
-/// more torque or more fuel than the last point takes, it settles at a higher speed
-/// instead of speeding up without end. The air holds its last value above its last
-/// point: the core is taken to move no more air than there. So the fuel that can burn
-/// stops rising while the fuel that holds the speed goes on, and the rotor settles
-/// however much fuel it is given. All of this is a guess at what lies beyond the
-/// points, so the tables should reach the highest speed the rotor is let run at.
+/// segment. Its rise is what holds the rotor above the tables: given more torque or more
+/// fuel than the last point takes, it settles at a higher speed instead of speeding up
+/// without end. The segment must rise at least half as steeply as a line from rest to the
+/// last point. Then the rotor settles at no more than `2 r - 1` times the speed of the
+/// last point (of the higher one, where the two tables end apart), with `r` the shaft
+/// torque over the last drag plus the burnt fuel over the last sustaining fuel, where that
+/// is above one: a tenth more fuel than the last point takes ends within a fifth of its
+/// speed.
+///
+/// The air holds its last value above its last point: the core is taken to move no more
+/// air than there. So the fuel that can burn stops rising while the fuel that holds the
+/// speed goes on, and the rotor settles however much fuel it is given. All of this is a
+/// guess at what lies beyond the points, so the tables should reach the highest speed the
+/// rotor is let run at.
 ///
 /// The tables hold for the air they were made in. A step is given the temperature of
 /// the air at the inlet, which moves the gas temperature and nothing else, and it is
@@ -74,8 +81,11 @@ pub struct GasGeneratorSpec {
 
 impl GasGeneratorSpec {
     /// Checks every figure and every table point for its physical range, and that the
-    /// drag and the sustaining fuel rise over their last segment. A refusal for that
-    /// names the table with `.last_slope` after it and gives the slope.
+    /// drag and the sustaining fuel rise steeply enough over their last segment to hold the
+    /// rotor above it. A segment that does not rise is an [`SystemsError::InvalidParameter`]
+    /// that names the table with `.last_slope` after it and gives the slope. One that rises
+    /// less than half as steeply as a line from rest to the last point is an
+    /// [`SystemsError::InvalidConfig`] that names the table, the slope and that point.
     pub fn validate(&self) -> Result<(), SystemsError> {
         check_positive("gas_generator.inertia_kg_m2", self.inertia_kg_m2)?;
         check_positive("gas_generator.full_speed_rad_s", self.full_speed_rad_s)?;
@@ -84,6 +94,7 @@ impl GasGeneratorSpec {
             "gas_generator.drag_nm.last_slope",
             speed_table::last_slope(&self.drag_nm),
         )?;
+        speed_table::check_end("gas_generator.drag_nm", &self.drag_nm)?;
         check_table(
             "gas_generator.sustain_fuel_kg_s",
             &self.sustain_fuel_kg_s,
@@ -93,6 +104,7 @@ impl GasGeneratorSpec {
             "gas_generator.sustain_fuel_kg_s.last_slope",
             speed_table::last_slope(&self.sustain_fuel_kg_s),
         )?;
+        speed_table::check_end("gas_generator.sustain_fuel_kg_s", &self.sustain_fuel_kg_s)?;
         check_table(
             "gas_generator.air_fraction",
             &self.air_fraction,

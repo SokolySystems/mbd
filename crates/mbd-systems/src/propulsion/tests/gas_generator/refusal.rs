@@ -132,3 +132,63 @@ fn drag_or_sustaining_fuel_that_does_not_rise_at_its_end_is_refused() {
     spec.air_fraction = PiecewiseLinear::constant(1.0);
     assert!(spec.validate().is_ok());
 }
+
+/// What `validate` says of a spec with a table that ends too flat. A step refuses the
+/// spec for the same reason and leaves the state as it was.
+fn too_flat(spec: &GasGeneratorSpec) -> String {
+    let mut state = GasGeneratorState::at_rest(INLET_K);
+    let stepped = step_gas_generator(spec, &mut state, &nothing_given(), DT_S);
+    assert_eq!(state, GasGeneratorState::at_rest(INLET_K));
+    match (spec.validate(), stepped) {
+        (Err(SystemsError::InvalidConfig { detail }), Err(refusal)) => {
+            assert_eq!(
+                refusal.to_string(),
+                std::format!("invalid systems configuration: {detail}")
+            );
+            detail
+        }
+        other => panic!("expected a refusal for a flat end, got {other:?}"),
+    }
+}
+
+#[test]
+fn drag_or_sustaining_fuel_that_ends_nearly_flat_is_refused() {
+    // Sustaining fuel that rises by a millionth of a kg/s over its last tenth of full
+    // speed: 0.13 kg/s would find no speed to settle at short of a thousand times full
+    // speed.
+    let mut spec = small_core();
+    spec.sustain_fuel_kg_s = table(&[(0.0, 0.01), (0.9, 0.12), (1.0, 0.120_001)]);
+    let detail = too_flat(&spec);
+    assert!(detail.starts_with("gas_generator.sustain_fuel_kg_s "));
+    assert!(detail.contains("too flat"), "{detail}");
+
+    // The line is half the slope from rest to the last point: 24 N·m per unit of speed
+    // fraction for a drag that ends at 48 N·m, 0.0625 kg/s for fuel that ends at 0.125
+    // kg/s. On the line a table is accepted, a hair under it refused.
+    let mut spec = small_core();
+    spec.drag_nm = table(&[(0.0, 1.0), (0.5, 36.0), (1.0, 48.0)]);
+    spec.sustain_fuel_kg_s = table(&[(0.0, 0.01), (0.5, 0.093_75), (1.0, 0.125)]);
+    assert!(spec.validate().is_ok());
+    let mut flat_drag = spec;
+    flat_drag.drag_nm = table(&[(0.0, 1.0), (0.5, 36.000_001), (1.0, 48.0)]);
+    assert!(too_flat(&flat_drag).starts_with("gas_generator.drag_nm "));
+    let mut flat_fuel = spec;
+    flat_fuel.sustain_fuel_kg_s = table(&[(0.0, 0.01), (0.5, 0.093_751), (1.0, 0.125)]);
+    assert!(too_flat(&flat_fuel).starts_with("gas_generator.sustain_fuel_kg_s "));
+
+    // The line goes with the table, whatever its last speed: the same shape that ends at
+    // half of full speed is judged the same.
+    spec.drag_nm = table(&[(0.0, 1.0), (0.25, 36.0), (0.5, 48.0)]);
+    assert!(spec.validate().is_ok());
+    spec.drag_nm = table(&[(0.0, 1.0), (0.25, 36.000_001), (0.5, 48.0)]);
+    assert!(too_flat(&spec).starts_with("gas_generator.drag_nm "));
+
+    // Two points, a little at rest and the last one, are well above it.
+    spec.drag_nm = table(&[(0.0, 1.0), (1.0, 50.0)]);
+    spec.sustain_fuel_kg_s = table(&[(0.0, 0.03), (1.0, 0.12)]);
+    assert!(spec.validate().is_ok());
+
+    // A table that ends at rest says nothing of a rotor that turns.
+    spec.drag_nm = table(&[(-1.0, 1.0), (0.0, 50.0)]);
+    assert!(too_flat(&spec).starts_with("gas_generator.drag_nm "));
+}
