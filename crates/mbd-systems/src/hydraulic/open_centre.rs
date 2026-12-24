@@ -43,7 +43,8 @@ impl HydraulicPumpSpec {
 pub struct OpenCentreSpec {
     /// Pressure at which the relief valve opens, Pa.
     pub relief_pa: f64,
-    /// Pressure at which the pumps circulate through the open bypass, Pa.
+    /// Pressure at which the pumps circulate through the open bypass, Pa. A selected
+    /// actuator does not bring the circuit below it.
     pub idle_pa: f64,
     /// Fluid the reservoir holds when full, m³.
     pub reservoir_m3: f64,
@@ -172,9 +173,11 @@ struct Selected {
 /// left in the direction asked and the pressure its load needs, `load_n / area_m2`, is
 /// within what the circuit can reach: the relief setting, or the pressure at which the
 /// leaks of the pumps take all that the pumps displace when that is less. The pressure
-/// of the circuit is the greatest need among the actuators that can move. When none
-/// can, it is the most the circuit can reach, and the pumps discharge over the relief
-/// valve.
+/// of the circuit is the greatest need among the actuators that can move, and never
+/// less than the pressure it idles at: a load that is light, or that helps the motion,
+/// still leaves the fluid its way through the lines to the reservoir. When none can
+/// move, the pressure is the most the circuit can reach, and the pumps discharge over
+/// the relief valve.
 ///
 /// The volume the pumps deliver in the step at that pressure is shared among the
 /// actuators that can move, in the order of `actuators`: with `n` of them still to
@@ -208,10 +211,11 @@ pub fn step_open_centre(
         .into_iter()
         .filter(|actuator| actuator.room > 0.0 && actuator.need_pa <= top_pa)
         .collect();
+    let idle_pa = spec.idle_pa.min(top_pa);
     let pressure_pa = if loaded {
-        loaded_pressure_pa(&movers, top_pa)
+        loaded_pressure_pa(&movers, idle_pa, top_pa)
     } else {
-        spec.idle_pa.min(top_pa)
+        idle_pa
     };
 
     let mut pump_flow_m3_s = Vec::with_capacity(pumps.len());
@@ -372,15 +376,16 @@ fn gather_selected(
     selected
 }
 
-/// Pressure with the bypass closed, Pa: what the heaviest load that can move needs, or
-/// the most the circuit can reach when nothing can move.
-fn loaded_pressure_pa(movers: &[Selected], top_pa: f64) -> f64 {
+/// Pressure with the bypass closed, Pa: what the heaviest load that can move needs and
+/// no less than `idle_pa`, which the fluid takes to circulate, or the most the circuit
+/// can reach when nothing can move.
+fn loaded_pressure_pa(movers: &[Selected], idle_pa: f64, top_pa: f64) -> f64 {
     if movers.is_empty() {
         return top_pa;
     }
     movers
         .iter()
-        .fold(0.0_f64, |need_pa, mover| need_pa.max(mover.need_pa))
+        .fold(idle_pa, |need_pa, mover| need_pa.max(mover.need_pa))
 }
 
 /// Shares `volume_m3` among the actuators that can move, in their order.

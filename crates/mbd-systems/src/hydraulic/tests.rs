@@ -126,9 +126,51 @@ fn circuit_idles_at_low_pressure_while_nothing_is_selected() {
 }
 
 #[test]
+fn light_or_helping_load_leaves_the_circuit_at_its_idle_pressure() {
+    // One worn pump and an actuator at half its stroke. With nothing selected the
+    // circuit idles at 0.5 MPa and the shaft carries 1.0e-6 m³/rad * 0.5 MPa = 0.5 N·m.
+    let pumps = [pump(LEAK_M3_S_PA)];
+    let actuators = [actuator(1)];
+    let mut positions = [at(0.5)];
+    let idle = step(&pumps, &actuators, &mut positions, &[]);
+    assert_eq!(idle.pressure_pa, 5.0e5);
+
+    // Selected with no load, with 10 kN that helps the motion, and with 500 N, which
+    // by itself needs 500 N / 0.002 m² = 0.25 MPa: the fluid still circulates through
+    // the lines, so the pressure is the idle pressure in all three.
+    let selected = [0.0, -1.0e4, 5.0e2].map(|load_n| {
+        let mut positions = [at(0.5)];
+        let out = step(&pumps, &actuators, &mut positions, &[extend(1, load_n)]);
+        assert!(out.loaded);
+        (out, positions[0].position)
+    });
+    let pressures_pa = selected.each_ref().map(|(out, _)| out.pressure_pa);
+    assert_eq!(pressures_pa, [5.0e5, 5.0e5, 5.0e5]);
+    for (out, position) in selected {
+        assert!(close(pumps[0].shaft_torque_nm(out.pressure_pa), 0.5));
+        // The pump gives its idle flow, 3.995e-4 m³/s, and the actuator travels
+        // 0.125 s * 3.995e-4 m³/s / 5.0e-4 m³ = 0.099875 of its stroke.
+        assert!(close(out.pump_flow_m3_s[0], 3.995e-4));
+        assert!(close(position, 0.599875));
+    }
+
+    // A load that needs more than the idle pressure sets it: 2 kN / 0.002 m² = 1 MPa.
+    let mut positions = [at(0.5)];
+    let out = step(&pumps, &actuators, &mut positions, &[extend(1, 2.0e3)]);
+    assert!(close(out.pressure_pa, 1.0e6));
+
+    // Pumps that hold less than the idle pressure give what they hold: a leak of
+    // 1.0e-9 m³/s per Pa takes all of 4.0e-4 m³/s at 0.4 MPa.
+    let weak = [pump(1.0e-9)];
+    let out = step(&weak, &actuators, &mut positions, &[extend(1, 0.0)]);
+    assert!(close(out.pressure_pa, 4.0e5));
+}
+
+#[test]
 fn actuator_travel_time_follows_from_area_stroke_and_pump_flow() {
     // No leak and no load: 4.0e-4 m³/s into 0.002 m² * 0.25 m = 5.0e-4 m³ takes
-    // 1.25 s, ten steps of 0.125 s, a tenth of the stroke in each.
+    // 1.25 s, ten steps of 0.125 s, a tenth of the stroke in each. With no load to
+    // move, the circuit stays at the 0.5 MPa it takes to circulate.
     let pumps = [pump(0.0)];
     let actuators = [actuator(1)];
     let mut positions = [at(0.0)];
@@ -136,7 +178,7 @@ fn actuator_travel_time_follows_from_area_stroke_and_pump_flow() {
     for _ in 0..9 {
         let out = step(&pumps, &actuators, &mut positions, &demands);
         assert!(out.loaded);
-        assert_eq!(out.pressure_pa, 0.0);
+        assert_eq!(out.pressure_pa, 5.0e5);
         assert!(close(out.pump_flow_m3_s[0], 4.0e-4));
     }
     assert!(close(positions[0].position, 0.9));
