@@ -8,7 +8,7 @@ use crate::error::SystemsError;
 ///
 /// Every step but the last few takes one element over a limit, and an element goes
 /// over each of its limits once on the way down, so the steps grow with the number
-/// of elements. Random networks of up to 30 elements needed 65 at most.
+/// of elements. Random networks of up to 30 elements needed 24 at most.
 const STEPS_BASE: usize = 64;
 
 /// Steps a descent may take for each tie, terminal and load of the network.

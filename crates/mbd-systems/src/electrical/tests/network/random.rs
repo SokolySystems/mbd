@@ -431,3 +431,17 @@ fn random_networks_of_any_shape_keep_every_law() {
     }
     seen.assert_met_everything();
 }
+
+#[test]
+fn random_networks_with_ties_of_micro_ohms_keep_every_law() {
+    let mut dice = Dice(17);
+    let mut seen = Seen::default();
+    for load in [0.5, 1.0, 2.0, 3.0] {
+        for _ in 0..500 {
+            // Ties of 0.5 to 5 micro-ohm: a voltage's last digit is a nanoampere there.
+            let mut case = two_sided(&mut dice, load, 1.0e-6);
+            check(&mut case, 1e-6, &mut seen);
+        }
+    }
+    seen.assert_met_everything();
+}

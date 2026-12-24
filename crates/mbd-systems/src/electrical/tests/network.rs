@@ -12,6 +12,7 @@ mod random;
 mod refusals;
 mod shedding;
 mod start;
+mod stiff;
 
 /// Fails unless `actual` is `expected` within the share `relative` of the larger of
 /// `expected` and one.

@@ -131,3 +131,39 @@ fn constant_current_overload_is_shed_alone_too() {
     assert_close(volt(&solution, 1), 27.0, 1e-12);
     assert_close(solution.load_power_w[1], 54.0, 1e-12);
 }
+
+/// The voltage of a bus bar with `terminal`, a resistance of `ohm` and a load of
+/// `watt` on it, and the power the load takes.
+fn at_the_edge(terminal: SourceTerminal, ohm: f64, watt: f64) -> (f64, f64) {
+    let mut net = network(
+        &[1],
+        &[feeder(10, 1, 0.0), feeder(11, 1, 0.0), feeder(12, 1, 0.0)],
+    );
+    let loads = [
+        consumer(1, 11, LoadLaw::Resistance { ohm }),
+        consumer(1, 12, power(watt, 10.0)),
+    ];
+    let solution = net.solve(&[terminal], &loads).unwrap();
+    (volt(&solution, 1), solution.load_power_w[1])
+}
+
+#[test]
+fn load_at_the_edge_of_what_the_source_carries_holds_or_is_shed() {
+    // At its limit of 100 A into 0.4 ohm the generator has 100^2 * 0.4 / 4 = 1000 W
+    // to spare at most, at 20 V. A share `over` above that the load cannot hold; as
+    // much under it, it holds at 20 V * (1 + sqrt(over)).
+    let generator = limited(10, 27.5, 0.0025, 100.0);
+    for exponent in 2..=16 {
+        let over = libm::pow(10.0, -f64::from(exponent));
+        let (held_v, held_w) = at_the_edge(generator, 0.4, 1000.0 * (1.0 - over));
+        let (shed_v, shed_w) = at_the_edge(generator, 0.4, 1000.0 * (1.0 + over));
+        // Nearer than this the two cases differ by less than the current that may be
+        // left over, and either answer is one.
+        if exponent <= 7 {
+            assert!(held_w > 0.0, "{over}");
+            assert_close(held_v, 20.0 * (1.0 + over.sqrt()), 1e-9);
+            assert_eq!(shed_w, 0.0, "{over}");
+            assert_close(shed_v, 27.5 * 0.4 / 0.4025, 1e-12);
+        }
+    }
+}

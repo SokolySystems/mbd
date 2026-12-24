@@ -30,13 +30,15 @@
 //!    gives nor takes current is left out.
 //! 3. Descend. Each step writes the linear network of the states the elements are in,
 //!    a constant-power load as its current and Newton's tangent at the present
-//!    voltages, and solves it by Gaussian elimination on a dense matrix, the bus bars
-//!    in the order they were added. The voltages then move towards that solution along
-//!    a straight line, but only as far as the first limit that any element reaches on
-//!    the way: a one-way link at no current, a terminal at its limit current or at no
-//!    current. Only what reached its limit changes state, and the next step starts
-//!    there. A step that reaches no limit ends the descent; with constant-power loads
-//!    it is taken again until it no longer moves the voltages. Bus bars that nothing
+//!    voltages, and solves it by Gaussian elimination, the bus bars in the order they
+//!    were added. The voltages then move towards that solution along a straight line,
+//!    but only as far as the first limit that any element reaches on the way: a
+//!    one-way link at no current, a terminal at its limit current or at no current.
+//!    Only what reached its limit changes state, and the next step starts there. A
+//!    step that reaches no limit ends the descent; with constant-power loads it is
+//!    taken again until it no longer moves the voltages. Where these loads ask for
+//!    more than the present states can hold there is no such solution: the voltages
+//!    then follow the loads down to the next limit. Bus bars that nothing
 //!    holds, with no terminal under its limit and no resistance on them, are moved
 //!    before the others: they rise or fall with the current left over on them until an
 //!    element reaches a limit, and with none left over they come down until a link
@@ -56,9 +58,14 @@
 //!    element alone. They are then checked: every figure finite, every bus bar between
 //!    0 V and the voltage of the start, no load under its least voltage, and at every
 //!    bus bar no more current left over than a microampere and one part in 10⁹ of the
-//!    currents that meet there. A result that fails a check is an error. So is a descent that takes more than 64
-//!    steps and 16 for each tie, terminal and load, and a matrix whose conductances
-//!    lie too far apart for the arithmetic.
+//!    currents that meet there. A result that fails a check is an error. So is a
+//!    descent that takes more than 64 steps and 16 for each closed tie, terminal and
+//!    load, and a conductance out of the range of the arithmetic.
+//!
+//! The current of a tie is read off the difference of two voltages. Ties from 10⁻⁷ ohm
+//! up are solved. In one of 10⁻⁹ ohm the last digit of a voltage stands for some
+//! microamperes, and the check may refuse the result; no contactor or cable is that
+//! good.
 //!
 //! A solve therefore ends for every input, with a settled solution or with an error
 //! and the network unchanged, and the same input gives the same bits.
@@ -207,7 +214,7 @@ pub struct BranchSpec {
     /// Bus bar at the other end; the same bus bar as `from` for a feeder.
     pub to: BusId,
     /// Resistance of the closed branch, ohm: above zero for a tie, zero or more for a
-    /// feeder.
+    /// feeder. A solve may refuse a tie of less than 10⁻⁷ ohm.
     pub resistance_ohm: f64,
     /// Which way it passes current; a feeder is a [`BranchKind::Link`].
     pub kind: BranchKind,
@@ -388,7 +395,7 @@ impl ElectricalNetwork {
     /// Each terminal and each load names its own feeder, and a feeder carries one of
     /// them. The solution returned is settled: every one-way link, current limit and
     /// load agrees with its voltages, and the currents at every bus bar add up to
-    /// nothing. The currents found are also written to the branch states. A network
+    /// nothing within a microampere and one part in 10⁹ of them. The currents found are also written to the branch states. A network
     /// that cannot be brought to that within the bounded work of a solve is refused
     /// with [`SystemsError::Rejected`]. Nothing is changed when the input or the
     /// network is refused, and the same input gives the same bits.
