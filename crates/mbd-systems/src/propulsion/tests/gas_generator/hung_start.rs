@@ -1,4 +1,4 @@
-use super::{INLET_K, NORMAL, metered_fuel_kg_s, nothing_given, small_core};
+use super::{INLET_K, NORMAL, metered_fuel_kg_s, nothing_given, small_core, state_bits};
 use crate::propulsion::{
     GasGeneratorState, GasGeneratorStepInput, GasGeneratorStepOutput, step_gas_generator,
 };
@@ -13,6 +13,7 @@ const SECOND: u32 = 60;
 /// The spark stays on, and so does the control's fuel until it is cut.
 struct HungStart {
     state: GasGeneratorState,
+    dt_s: f64,
     ram_fraction: f64,
     starter_engaged: bool,
     fuel_on: bool,
@@ -23,6 +24,7 @@ impl HungStart {
     fn new(ram_fraction: f64) -> Self {
         Self {
             state: GasGeneratorState::at_rest(INLET_K),
+            dt_s: DT_S,
             ram_fraction,
             starter_engaged: true,
             fuel_on: false,
@@ -44,7 +46,7 @@ impl HungStart {
         if self.fuel_on && !self.fuel_cut {
             input.fuel_kg_s = metered_fuel_kg_s(speed_fraction);
         }
-        step_gas_generator(&spec, &mut self.state, &input, DT_S).unwrap()
+        step_gas_generator(&spec, &mut self.state, &input, self.dt_s).unwrap()
     }
 
     /// Takes `steps` steps and returns the highest probe temperature after any, K.
@@ -95,6 +97,171 @@ fn a_core_at_rest_goes_cold_whether_the_air_stands_or_stirs() {
             };
             assert!((run.state.pooled_kg - filled_kg).abs() < 1e-9);
         }
+    }
+}
+
+#[test]
+fn the_gas_does_not_drop_as_a_lit_rotor_slows_through_the_spray_speed() {
+    let spec = small_core();
+    for dt_s in [1.0 / 120.0, DT_S, 1.0 / 12.0] {
+        let mut run = HungStart {
+            dt_s,
+            ..HungStart::new(0.0)
+        };
+        while run.starter_engaged
+            || run.state.speed_rad_s / spec.full_speed_rad_s >= spec.spray_speed
+        {
+            run.step();
+        }
+        // The last step sprayed 0.008 kg/s and burnt all of it. From here on as much
+        // dribbles, and the flame goes on burning it: with the air of the slowing rotor
+        // the gas gets hotter by 43 to 61 K in a second, and the probe follows it up.
+        let before = run.state;
+        assert!(before.lit);
+        assert_eq!(before.pooled_kg, 0.0);
+        let mut last = before;
+        let mut burnt_kg = 0.0;
+        let steps = (10.0 / dt_s).round();
+        for step in 1..=steps as u32 {
+            let report = run.step();
+            assert!(
+                report.gas_k > last.gas_k
+                    && report.gas_k < last.gas_k + 65.0 * dt_s
+                    && report.probe_k > last.probe_k,
+                "step {step} of {dt_s} s below the spray speed: gas from {} K to {} K, probe \
+                 from {} K to {} K",
+                last.gas_k,
+                report.gas_k,
+                last.probe_k,
+                report.probe_k
+            );
+            assert!(report.fuel_pooled);
+            burnt_kg += report.burnt_fuel_kg_s * dt_s;
+            last = run.state;
+        }
+        // What burns is what the nozzles gave, once.
+        let given_kg = 0.008 * dt_s * steps;
+        assert!((burnt_kg + run.state.pooled_kg - given_kg).abs() < 1e-14);
+    }
+}
+
+#[test]
+fn a_flame_at_the_nozzles_burns_of_the_dribble_what_it_burnt_before() {
+    let spec = small_core();
+    // Below the spray speed, in air for 0.12 * (0.098 + 0.3) = 0.04776 kg/s, a flame that
+    // burnt 0.008 kg/s at the nozzles in the step before.
+    let mut state = GasGeneratorState {
+        speed_rad_s: 147.0,
+        lit: true,
+        manifold_kg: spec.manifold_kg,
+        nozzle_burn_kg_s: 0.008,
+        ..GasGeneratorState::at_rest(INLET_K)
+    };
+    let mut give = |fuel_kg_s: f64| {
+        let input = GasGeneratorStepInput {
+            fuel_kg_s,
+            ram_fraction: 0.3,
+            ..nothing_given()
+        };
+        state.speed_rad_s = 147.0;
+        let before_kg = state.pooled_kg;
+        let report = step_gas_generator(&spec, &mut state, &input, DT_S).unwrap();
+        let kept_kg = state.pooled_kg - before_kg;
+        assert!((report.burnt_fuel_kg_s * DT_S + kept_kg - fuel_kg_s * DT_S).abs() < 1e-17);
+        (report.burnt_fuel_kg_s, state)
+    };
+
+    // Of 0.01 kg/s it burns those 0.008, and the rest lies in the pool.
+    let (burnt_kg_s, state) = give(0.01);
+    assert_eq!(burnt_kg_s, 0.008);
+    assert!((state.pooled_kg - 0.002 * DT_S).abs() < 1e-17);
+    // Given less it burns all that comes, and no more than that when the fuel comes back:
+    // the rest goes by way of the pool, whose 2 s bring the burn to all that is given.
+    let (_, state) = give(0.006);
+    assert_eq!(state.nozzle_burn_kg_s, 0.006);
+    for _ in 0..60 * SECOND {
+        give(0.01);
+    }
+    let (burnt_kg_s, state) = give(0.01);
+    assert_eq!(state.nozzle_burn_kg_s, 0.006);
+    assert!((burnt_kg_s - 0.01).abs() < 1e-12);
+
+    // Its figure means nothing without a flame: the fuel pools and none of it burns.
+    let mut out = GasGeneratorState {
+        lit: false,
+        ..state
+    };
+    let input = GasGeneratorStepInput {
+        fuel_kg_s: 0.01,
+        spark: true,
+        ram_fraction: 0.3,
+        ..nothing_given()
+    };
+    let report = step_gas_generator(&spec, &mut out, &input, DT_S).unwrap();
+    assert!(!report.lit);
+    assert_eq!(report.burnt_fuel_kg_s, 0.0);
+    assert_eq!(out.nozzle_burn_kg_s, 0.0);
+}
+
+#[test]
+fn a_saved_state_goes_on_as_the_original() {
+    // The hung start to its end, with its state saved every half second as plain figures.
+    let mut original = HungStart::new(1.0e-5);
+    let mut saved = Vec::new();
+    for step in 0..60 * SECOND {
+        if step % 30 == 0 {
+            let GasGeneratorState {
+                speed_rad_s,
+                lit,
+                manifold_kg,
+                pooled_kg,
+                nozzle_burn_kg_s,
+                gas_k,
+                probe_k,
+            } = original.state;
+            let figures = [
+                speed_rad_s,
+                manifold_kg,
+                pooled_kg,
+                nozzle_burn_kg_s,
+                gas_k,
+                probe_k,
+            ];
+            let control = (original.starter_engaged, original.fuel_on);
+            saved.push((step, lit, figures.map(f64::to_bits), control));
+        }
+        original.step();
+    }
+    // Each one restored goes through the spray speed and down to rest to the same bits.
+    for (step, lit, bits, (starter_engaged, fuel_on)) in saved {
+        let [
+            speed_rad_s,
+            manifold_kg,
+            pooled_kg,
+            nozzle_burn_kg_s,
+            gas_k,
+            probe_k,
+        ] = bits.map(f64::from_bits);
+        let mut restored = HungStart {
+            state: GasGeneratorState {
+                speed_rad_s,
+                lit,
+                manifold_kg,
+                pooled_kg,
+                nozzle_burn_kg_s,
+                gas_k,
+                probe_k,
+            },
+            starter_engaged,
+            fuel_on,
+            ..HungStart::new(1.0e-5)
+        };
+        restored.advance(60 * SECOND - step);
+        assert_eq!(
+            state_bits(&restored.state),
+            state_bits(&original.state),
+            "restored at step {step}"
+        );
     }
 }
 

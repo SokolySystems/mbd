@@ -125,6 +125,10 @@ pub struct GasGeneratorState {
     pub manifold_kg: f64,
     /// Fuel lying unburnt in the combustor, kg.
     pub pooled_kg: f64,
+    /// Fuel the flame burnt as it left the nozzles in the step before, kg/s; zero with no
+    /// flame, and for one that lives on the pool alone. Below the spray speed a flame
+    /// goes on burning as much of the dribble as this.
+    pub nozzle_burn_kg_s: f64,
     /// Gas temperature where the probe sits, K.
     pub gas_k: f64,
     /// Temperature the probe reads, K.
@@ -139,6 +143,7 @@ impl GasGeneratorState {
             lit: false,
             manifold_kg: 0.0,
             pooled_kg: 0.0,
+            nozzle_burn_kg_s: 0.0,
             gas_k: ambient_k,
             probe_k: ambient_k,
         }
@@ -166,8 +171,8 @@ pub struct GasGeneratorStepInput {
 /// What a gas generator did in one step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GasGeneratorStepOutput {
-    /// Fuel burnt, kg/s: the spray and the pooled fuel the flame took, as far as its
-    /// air allowed.
+    /// Fuel burnt, kg/s: what the flame took at the nozzles and from the pool, as far as
+    /// its air allowed.
     pub burnt_fuel_kg_s: f64,
     /// Torque the turbine gave the rotor, N·m.
     pub turbine_torque_nm: f64,
@@ -176,7 +181,8 @@ pub struct GasGeneratorStepOutput {
     /// Angular acceleration of the rotor over the step, rad/s²; zero for a rotor that
     /// its drag holds at rest.
     pub acceleration_rad_s2: f64,
-    /// Whether fuel joined the pool in this step, at more than a trace.
+    /// Whether fuel dribbled out of the nozzles or joined the pool in this step, at more
+    /// than a trace. A dribble counts also where a flame burns it as it comes.
     pub fuel_pooled: bool,
     /// Whether there was a flame in this step.
     pub lit: bool,
@@ -202,18 +208,21 @@ pub struct GasGeneratorStepOutput {
 /// Fuel: at any speed the fuel first fills the manifold. What then comes out of the
 /// nozzles sprays at or above `spray_speed` and dribbles into the pool below it. Spray
 /// that finds no flame joins the pool too. The pool drains with `pool_drain_s` while
-/// there is no flame and burns with `pool_burn_s` while there is one, on top of the
-/// spray, which is what makes a start with early fuel a hot one.
+/// there is no flame and burns with `pool_burn_s` while there is one, on top of what
+/// burns at the nozzles, which is what makes a start with early fuel a hot one.
 ///
 /// Flame: it lights when spray comes past the manifold while the spark is on. Once
-/// lit it needs no spark and lives on the fuel that reaches it: the spray, and what
-/// the pool gives it, which is the pooled fuel over `pool_burn_s`. Fuel that dribbles
-/// into the pool of a lit core counts in full, because that is what the pool comes to
-/// give: the flame does not go out while the pool fills. With less than a trace of
-/// all that it goes out. It burns no more than its air allows, `idle_burn_limit_kg_s`
-/// times the air fraction at this speed with the ram fraction added: spray beyond
-/// that joins the pool and pooled fuel beyond that stays there, so a big pool burns
-/// longer, not harder.
+/// lit it needs no spark and burns the spray as it comes. When the rotor slows below
+/// `spray_speed` that flame stays at the nozzles, whose fuel its heat vaporises: it goes
+/// on burning the dribble as it comes, up to what it burnt there in the step before, so
+/// the gas does not cool because the spray ends. A dribble beyond that burns by way of
+/// the pool. The flame lives on all the fuel that reaches it: the spray, and what the
+/// pool gives it, which is the pooled fuel over `pool_burn_s`. Fuel that dribbles in a lit
+/// core counts in full, because that is what the pool comes to give: the flame does not go
+/// out while the pool fills. With less than a trace of all that it goes out. It burns no
+/// more than its air allows, `idle_burn_limit_kg_s` times the air fraction at this speed
+/// with the ram fraction added: fuel from the nozzles beyond that joins the pool and
+/// pooled fuel beyond that stays there, so a big pool burns longer, not harder.
 ///
 /// Least air: a flame gives heat to the metal around it however little it burns, taken
 /// here as the heat of a hundredth of the idle fuel. In air that burns no more than that,
@@ -276,6 +285,7 @@ pub fn step_gas_generator(
         lit: flame.lit,
         manifold_kg: fuel.manifold_kg,
         pooled_kg: flame.pooled_kg,
+        nozzle_burn_kg_s: flame.nozzle_burn_kg_s,
         gas_k,
         probe_k,
     };
@@ -310,6 +320,7 @@ fn validate_state(state: &GasGeneratorState) -> Result<(), SystemsError> {
     check_non_negative("gas_generator.speed_rad_s", state.speed_rad_s)?;
     check_non_negative("gas_generator.manifold_kg", state.manifold_kg)?;
     check_non_negative("gas_generator.pooled_kg", state.pooled_kg)?;
+    check_non_negative("gas_generator.nozzle_burn_kg_s", state.nozzle_burn_kg_s)?;
     check_non_negative("gas_generator.gas_k", state.gas_k)?;
     check_non_negative("gas_generator.probe_k", state.probe_k)?;
     Ok(())

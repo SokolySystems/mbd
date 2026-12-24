@@ -64,6 +64,7 @@ fn a_bad_state_is_refused() {
     refuses("speed_rad_s", |_, s, _| s.speed_rad_s = f64::INFINITY);
     refuses("manifold_kg", |_, s, _| s.manifold_kg = -0.001);
     refuses("pooled_kg", |_, s, _| s.pooled_kg = f64::NAN);
+    refuses("nozzle_burn_kg_s", |_, s, _| s.nozzle_burn_kg_s = -0.001);
     refuses("gas_k", |_, s, _| s.gas_k = f64::INFINITY);
     refuses("probe_k", |_, s, _| s.probe_k = f64::NAN);
 }

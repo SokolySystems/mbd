@@ -85,17 +85,23 @@ pub(super) struct Burn {
     pub(super) lit: bool,
     /// Fuel burnt, kg/s.
     pub(super) burnt_fuel_kg_s: f64,
-    /// Whether metered fuel joined the pool, at more than a trace.
+    /// Of that, fuel burnt as it left the nozzles, kg/s; the rest came from the pool.
+    pub(super) nozzle_burn_kg_s: f64,
+    /// Whether metered fuel dribbled or joined the pool, at more than a trace.
     pub(super) fuel_pooled: bool,
     /// Fuel in the pool after the step, kg.
     pub(super) pooled_kg: f64,
 }
 
-/// Lights, feeds or puts out the flame. It burns the spray first and then the pool,
-/// and in all no more than `most_kg_s`, which is what [`burnable_kg_s`] gives: spray beyond that
-/// joins the pool, and pooled fuel beyond that stays there. With no flame the pool
-/// drains and all that comes out of the nozzles joins it. Whether there is a flame
-/// turns on flows of at least a trace, never on whether an amount is above zero.
+/// Lights, feeds or puts out the flame. It burns first what it takes as it leaves the
+/// nozzles and then the pool, and in all no more than `most_kg_s`, which is what
+/// [`burnable_kg_s`] gives: fuel beyond that joins the pool or stays there. With no flame
+/// the pool drains and all that comes out of the nozzles joins it. Whether there is a
+/// flame turns on flows of at least a trace, never on whether an amount is above zero.
+///
+/// At the nozzles the flame takes all the spray, and of a dribble as much as it burnt
+/// there in the step before. A spray is what brings a flame to the nozzles; once there
+/// its heat vaporises what they give, sprayed or not.
 pub(super) fn burn(
     spec: &GasGeneratorSpec,
     state: &GasGeneratorState,
@@ -127,20 +133,27 @@ pub(super) fn burn(
         return Burn {
             lit,
             burnt_fuel_kg_s: 0.0,
+            nozzle_burn_kg_s: 0.0,
             fuel_pooled: pooling_kg_s >= trace_kg_s,
             pooled_kg: (state.pooled_kg - drained_kg) + pooling_kg_s * dt_s,
         };
     }
-    let spray_burnt_kg_s = fuel.sprayed_kg_s.min(most_kg_s);
+    let held_kg_s = if state.lit {
+        state.nozzle_burn_kg_s
+    } else {
+        0.0
+    };
+    let nozzle_burn_kg_s = (fuel.sprayed_kg_s + fuel.dribbled_kg_s.min(held_kg_s)).min(most_kg_s);
     let share = lag_share(dt_s, spec.pool_burn_s);
     let wanted_kg = pool_take(state.pooled_kg, share, trace_kg);
-    let taken_kg = wanted_kg.min((most_kg_s - spray_burnt_kg_s) * dt_s);
-    let pooling_kg_s = fuel.dribbled_kg_s + (fuel.sprayed_kg_s - spray_burnt_kg_s);
+    let taken_kg = wanted_kg.min((most_kg_s - nozzle_burn_kg_s) * dt_s);
+    let left_kg_s = (fuel.dribbled_kg_s + fuel.sprayed_kg_s) - nozzle_burn_kg_s;
     Burn {
         lit,
-        burnt_fuel_kg_s: (spray_burnt_kg_s + taken_kg / dt_s).min(most_kg_s),
-        fuel_pooled: pooling_kg_s >= trace_kg_s,
-        pooled_kg: (state.pooled_kg - taken_kg) + pooling_kg_s * dt_s,
+        burnt_fuel_kg_s: (nozzle_burn_kg_s + taken_kg / dt_s).min(most_kg_s),
+        nozzle_burn_kg_s,
+        fuel_pooled: fuel.dribbled_kg_s.max(left_kg_s) >= trace_kg_s,
+        pooled_kg: (state.pooled_kg - taken_kg) + left_kg_s * dt_s,
     }
 }
 

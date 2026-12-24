@@ -167,11 +167,12 @@ impl Run {
 }
 
 /// Every figure of a state as its bits.
-fn state_bits(state: &GasGeneratorState) -> (bool, [u64; 5]) {
+fn state_bits(state: &GasGeneratorState) -> (bool, [u64; 6]) {
     let figures = [
         state.speed_rad_s,
         state.manifold_kg,
         state.pooled_kg,
+        state.nozzle_burn_kg_s,
         state.gas_k,
         state.probe_k,
     ];
