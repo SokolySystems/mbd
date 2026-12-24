@@ -1,15 +1,16 @@
 use mbd_airdata::PiecewiseLinear;
 
-/// Reads `table` at `speed_fraction`, inside its points and beyond them.
+/// Reads a table of drag or of sustaining fuel at `speed_fraction`, inside its points
+/// and beyond them.
 ///
 /// Below its first point the table holds its first value. A line through its first two
 /// points could cross zero before the rotor is at rest, and a drag below zero would
 /// drive the rotor.
 ///
-/// Above its last point the table goes on along its last segment where that rises.
-/// Drag and sustaining fuel that stopped rising there would let any more torque or
-/// fuel speed the rotor up without end. Where the last segment does not rise the table
-/// holds its last value, so that it never falls below zero.
+/// Above its last point the table goes on along its last segment. Drag and sustaining
+/// fuel that stopped rising there would let any more torque or fuel speed the rotor up
+/// without end. A table that does not rise there is refused before any step reads it;
+/// read all the same, it holds its last value.
 pub(super) fn read(table: &PiecewiseLinear, speed_fraction: f64) -> f64 {
     let held = table.eval(speed_fraction);
     let (_, last) = table.domain();

@@ -66,10 +66,14 @@ fn more_fuel_than_the_last_point_needs_settles_the_rotor_a_little_above_it() {
     let drag_nm = 50.0 + 70.0 * (0.01 / 0.18);
     assert!((report.drag_torque_nm - drag_nm).abs() < 1e-6);
     assert!((report.turbine_torque_nm - drag_nm).abs() < 1e-6);
-    // The air goes on with its 3 per unit of speed fraction, to 2.5 + 3 * 0.01 / 0.18 =
-    // 8 / 3 of the idle flow: the gas stands 400 K * (0.13 / 0.03) / (8 / 3) = 650 K
-    // above the inlet.
-    assert!((report.gas_k - (INLET_K + 650.0)).abs() < 1e-6);
+    // The air holds the 2.5 of its last point, so the gas stands
+    // 400 K * (0.13 / 0.03) / 2.5 above the inlet.
+    let gas_k = INLET_K + 400.0 * (0.13 / 0.03) / 2.5;
+    assert!(
+        (report.gas_k - gas_k).abs() < 1e-9,
+        "gas {} K",
+        report.gas_k
+    );
 
     // Back on the fuel that holds the last point, the rotor comes back to it.
     let input = GasGeneratorStepInput {
@@ -149,23 +153,30 @@ fn below_its_first_point_a_table_holds_its_first_value() {
 }
 
 #[test]
-fn air_that_does_not_rise_at_its_end_holds_its_last_value() {
-    // The air falls to half the idle flow at the last point. A line through the last
-    // two points would be below zero at 2.5 times full speed; the table holds 0.5.
-    let mut spec = small_core();
-    spec.air_fraction = table(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.5)]);
-    let mut state = GasGeneratorState {
-        speed_rad_s: 7500.0,
-        ..at_the_last_point(true)
-    };
+fn however_much_fuel_is_given_the_rotor_settles() {
+    let spec = small_core();
+    let mut state = at_the_last_point(true);
+    // 1 kg/s, more than eight times what the last point holds on.
     let input = GasGeneratorStepInput {
-        fuel_kg_s: 0.03,
+        fuel_kg_s: 1.0,
         ..nothing_given()
     };
-    // Half the idle air burns up to 0.06 kg/s, so the 0.03 kg/s burn, 400 K / 0.5 above
-    // the inlet.
-    let report = step_gas_generator(&spec, &mut state, &input, DT_S).unwrap();
-    assert!(report.lit);
-    assert_eq!(report.burnt_fuel_kg_s, 0.03);
-    assert_eq!(report.gas_k, INLET_K + 800.0);
+    let (report, top_rad_s) = advance(&spec, &mut state, &input, TWO_MINUTES);
+
+    // Above its last point the air holds the 2.5 of that point, which burn
+    // 0.12 * 2.5 = 0.3 kg/s; the rest pools. The sustaining fuel goes on rising and
+    // meets 0.3 kg/s at 1 + 0.18 / 0.18 = 2 times full speed. There the rotor settles,
+    // with the gas at the 400 K * 0.12 / 0.03 = 1600 K above the inlet of the air limit.
+    let speed_fraction = state.speed_rad_s / spec.full_speed_rad_s;
+    assert!(
+        (speed_fraction - 2.0).abs() < 1e-9,
+        "speed fraction {speed_fraction} after two minutes, {} at the most, gas {} K",
+        top_rad_s / spec.full_speed_rad_s,
+        report.gas_k
+    );
+    assert!(top_rad_s <= 2.0 * spec.full_speed_rad_s + 1e-6);
+    assert!((report.burnt_fuel_kg_s - 0.3).abs() < 1e-12);
+    assert!(report.fuel_pooled);
+    assert!((report.gas_k - (INLET_K + 1600.0)).abs() < 1e-9);
+    assert!(report.acceleration_rad_s2.abs() < 1e-6);
 }

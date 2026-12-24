@@ -27,15 +27,16 @@ const FLOW_TRACE: f64 = 1.0e-6;
 /// temperature probe at the heart of a turbine engine or an auxiliary power unit.
 ///
 /// The three tables are read by speed fraction, the rotor speed over
-/// `full_speed_rad_s`. Below its first point a table holds its first value. Above its
-/// last point it goes on along its last segment where that rises, and holds its last
-/// value where it does not.
+/// `full_speed_rad_s`. Below its first point each holds its first value.
 ///
-/// The drag and the sustaining fuel must rise over their last segment. That rise is
-/// what holds the rotor above the tables: given more torque or more fuel than the last
-/// point takes, it settles at a higher speed instead of speeding up without end. A
-/// straight line is only a guess at what lies beyond the points, so the tables should
-/// reach the highest speed the rotor is let run at.
+/// Above their last point the drag and the sustaining fuel go on along their last
+/// segment, which must rise. That rise is what holds the rotor above the tables: given
+/// more torque or more fuel than the last point takes, it settles at a higher speed
+/// instead of speeding up without end. The air holds its last value above its last
+/// point: the core is taken to move no more air than there. So the fuel that can burn
+/// stops rising while the fuel that holds the speed goes on, and the rotor settles
+/// however much fuel it is given. All of this is a guess at what lies beyond the
+/// points, so the tables should reach the highest speed the rotor is let run at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GasGeneratorSpec {
     /// Moment of inertia of the rotor and all it drives, kg·m².
@@ -100,10 +101,6 @@ impl GasGeneratorSpec {
             "gas_generator.air_fraction",
             &self.air_fraction,
             check_non_negative,
-        )?;
-        check_finite(
-            "gas_generator.air_fraction.last_slope",
-            speed_table::last_slope(&self.air_fraction),
         )?;
         check_positive("gas_generator.idle_rise_k", self.idle_rise_k)?;
         check_positive("gas_generator.idle_fuel_kg_s", self.idle_fuel_kg_s)?;
@@ -250,7 +247,7 @@ pub fn step_gas_generator(
     check_positive("gas_generator.dt_s", dt_s)?;
 
     let speed_fraction = state.speed_rad_s / spec.full_speed_rad_s;
-    let air = speed_table::read(&spec.air_fraction, speed_fraction) + input.ram_fraction;
+    let air = spec.air_fraction.eval(speed_fraction) + input.ram_fraction;
     let fuel = split_fuel(spec, state, input.fuel_kg_s, speed_fraction, dt_s);
     let most_kg_s = spec.idle_burn_limit_kg_s * air;
     let flame = burn(spec, state, &fuel, input.spark, most_kg_s, dt_s);

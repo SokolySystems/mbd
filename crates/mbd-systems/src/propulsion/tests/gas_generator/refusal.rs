@@ -124,7 +124,7 @@ fn drag_or_sustaining_fuel_that_does_not_rise_at_its_end_is_refused() {
         s.sustain_fuel_kg_s = PiecewiseLinear::constant(0.03)
     });
 
-    // The air is not what holds the rotor: its table may end flat or falling.
+    // The air holds its last value above its table: it may end as it likes.
     let mut spec = small_core();
     spec.air_fraction = table(&[(0.0, 0.0), (0.5, 1.0), (1.0, 1.0)]);
     assert!(spec.validate().is_ok());
