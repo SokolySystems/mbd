@@ -292,6 +292,36 @@ fn check(case: &mut Case, left_a: f64, seen: &mut Seen) {
     }
     check_terminals(case, &solution, seen);
     check_loads(case, &solution, seen);
+    check_shedding(case, &solution);
+}
+
+/// The lists the other way round give the same bits, and no load that was shed
+/// holds beside the loads that stayed on.
+fn check_shedding(case: &Case, solution: &NetworkSolution) {
+    let terminals: Vec<SourceTerminal> = case.terminals.iter().rev().copied().collect();
+    let loads: Vec<NetworkLoad> = case.loads.iter().rev().copied().collect();
+    let mut turned = case.net.clone().solve(&terminals, &loads).unwrap();
+    turned.terminal_current_a.reverse();
+    turned.load_power_w.reverse();
+    assert_eq!(bits(&turned), bits(solution));
+
+    let needs_voltage = |load: &NetworkLoad| !matches!(load.law, LoadLaw::Resistance { .. });
+    let powers = case.loads.iter().zip(&solution.load_power_w);
+    let (on, off): (Vec<_>, Vec<_>) =
+        powers.partition(|&(load, &power_w)| !needs_voltage(load) || power_w > 0.0);
+    for (shed, _) in off {
+        if solution.voltage_v(shed.bus).unwrap() == 0.0 {
+            continue;
+        }
+        let mut trial: Vec<NetworkLoad> = on.iter().map(|&(load, _)| *load).collect();
+        trial.push(*shed);
+        let again = case.net.clone().solve(&case.terminals, &trial).unwrap();
+        let held = trial.iter().zip(&again.load_power_w);
+        let all_hold = held
+            .filter(|&(load, _)| needs_voltage(load))
+            .all(|(_, &power_w)| power_w > 0.0);
+        assert!(!all_hold, "a load was shed that holds beside the others");
+    }
 }
 
 /// Every terminal within its limit, none giving the wrong way, each on its own law.

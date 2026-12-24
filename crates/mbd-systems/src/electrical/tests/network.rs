@@ -10,6 +10,7 @@ mod laws;
 mod links;
 mod random;
 mod refusals;
+mod shedding;
 mod start;
 
 /// Fails unless `actual` is `expected` within the share `relative` of the larger of

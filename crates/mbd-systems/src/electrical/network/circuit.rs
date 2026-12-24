@@ -28,6 +28,9 @@ struct Feeder {
 
 /// The network of one solve: every closed tie, every terminal and every load, with
 /// the state each is written in.
+///
+/// Terminals and loads stand in the order of their feeders in the network, so that
+/// the order in which the host lists them changes no bit of the result.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Circuit {
     /// Number of bus bars.
@@ -65,6 +68,8 @@ impl Circuit {
         for (place, load) in loads.iter().enumerate() {
             sinks.push(sink_of(network, load, place, &mut taken)?);
         }
+        sources.sort_by_key(|source| source.branch);
+        sinks.sort_by_key(|sink| sink.branch);
         let mut ties = closed_ties(network)?;
         let live = live_nodes(nodes, &sources, &ties);
         ties.retain(|tie| is_live(&live, tie.from));

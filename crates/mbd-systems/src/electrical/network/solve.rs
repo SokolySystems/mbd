@@ -41,7 +41,8 @@ pub(super) fn solve(
         circuit.steps = steps;
     }
     let mut sweeps: u32 = 0;
-    let volts = circuit.shed_until_it_holds(&mut sweeps)?;
+    let (mut volts, shed) = circuit.shed_until_it_holds(&mut sweeps)?;
+    circuit.take_back(&mut volts, &shed, &mut sweeps)?;
     let figures = circuit.figures(&volts, network.branches.len());
     circuit.check(network, &volts, &figures)?;
     for ((_, state), &current) in network.branches.iter_mut().zip(&figures.branch_a) {
@@ -67,23 +68,29 @@ pub(super) fn solve(
 }
 
 impl Circuit {
-    /// Descends from the top until a set of loads holds, and returns the voltages.
+    /// Descends from the top until a set of loads holds, and returns the voltages
+    /// with the places of the loads shed on the way, in the order they went.
     ///
     /// The voltages of a descent stand at or above the solution with the loads it
     /// carries, so a load whose bus bar comes under the least voltage it holds at
     /// cannot hold beside them. It is shed, and the descent starts again from the
     /// top with one load fewer at least: there are no more descents than loads and
     /// one.
-    fn shed_until_it_holds(&mut self, sweeps: &mut u32) -> Result<Vec<f64>, SystemsError> {
+    fn shed_until_it_holds(
+        &mut self,
+        sweeps: &mut u32,
+    ) -> Result<(Vec<f64>, Vec<usize>), SystemsError> {
+        let mut shed = Vec::new();
         for _ in 0..=self.sinks.len() {
             let mut volts = self.start();
             match self.descend(&mut volts, sweeps)? {
-                Descent::Settled => return Ok(volts),
+                Descent::Settled => return Ok((volts, shed)),
                 Descent::Shed(places) => {
                     for place in places {
                         if let Some(sink) = self.sinks.get_mut(place) {
                             sink.on = false;
                         }
+                        shed.push(place);
                     }
                 }
             }
@@ -91,6 +98,40 @@ impl Circuit {
         Err(SystemsError::Rejected {
             detail: String::from("the network did not settle: loads were left to shed"),
         })
+    }
+
+    /// Tries every load of `shed` again, the last shed first, and keeps each that
+    /// holds beside the loads already on.
+    ///
+    /// A load shed early may have gone only because of loads that went after it.
+    /// Each is put back on at the voltages found and the descent goes on from
+    /// there; when it ends with a load under its least voltage, the trial is undone.
+    /// What is left is a set of loads that holds and to which none of the shed loads
+    /// can be added alone.
+    fn take_back(
+        &mut self,
+        volts: &mut Vec<f64>,
+        shed: &[usize],
+        sweeps: &mut u32,
+    ) -> Result<(), SystemsError> {
+        for &place in shed.iter().rev() {
+            let Some(sink) = self.sinks.get(place) else {
+                continue;
+            };
+            if volt(volts, sink.node) < sink.critical_v {
+                continue;
+            }
+            let before = self.clone();
+            if let Some(sink) = self.sinks.get_mut(place) {
+                sink.on = true;
+            }
+            let mut trial = volts.clone();
+            match self.descend(&mut trial, sweeps)? {
+                Descent::Settled => *volts = trial,
+                Descent::Shed(_) => *self = before,
+            }
+        }
+        Ok(())
     }
 
     /// The current of every branch and terminal and the power of every load at

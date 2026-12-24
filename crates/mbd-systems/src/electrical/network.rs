@@ -45,7 +45,13 @@
 //!    stands at or above the voltage that leaves it its least voltage past its feeder.
 //!    The voltages of a descent stand at or above the solution, so the first load
 //!    whose bus bar comes under that voltage cannot hold beside the others. It is
-//!    shed, and the descent starts again from the top.
+//!    shed, and the descent starts again from the top. When a set of loads holds,
+//!    every load shed on the way is tried once more beside it, the last shed first,
+//!    and stays on if it holds: an early one may have gone only because of loads that
+//!    went after it. The loads left on are a set that holds and that none of the shed
+//!    loads can join. Terminals and loads are taken in the order of their feeders in
+//!    the network, so the order of the two lists changes nothing; of loads that go at
+//!    the same voltage, the one on the later feeder is tried first.
 //! 5. Report. Currents and powers are read off the voltages found by the law of each
 //!    element alone. They are then checked: every figure finite, every bus bar between
 //!    0 V and the voltage of the start, no load under its least voltage, and at every
