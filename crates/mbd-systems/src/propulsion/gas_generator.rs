@@ -37,6 +37,13 @@ const FLOW_TRACE: f64 = 1.0e-6;
 /// stops rising while the fuel that holds the speed goes on, and the rotor settles
 /// however much fuel it is given. All of this is a guess at what lies beyond the
 /// points, so the tables should reach the highest speed the rotor is let run at.
+///
+/// The tables hold for the air they were made in. A step is given the temperature of
+/// the air at the inlet, which moves the gas temperature and nothing else, and it is
+/// not given its pressure or density. In thinner air the drag, the sustaining fuel and
+/// the air through the core are still those of the tables, so a relight at altitude
+/// shows too cold a gas, unless the host scales the tables to the air at the inlet
+/// before the step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GasGeneratorSpec {
     /// Moment of inertia of the rotor and all it drives, kg·m².
@@ -159,7 +166,8 @@ pub struct GasGeneratorStepInput {
     pub fuel_kg_s: f64,
     /// Whether the igniters spark.
     pub spark: bool,
-    /// Temperature of the air at the inlet, K.
+    /// Temperature of the air at the inlet, K. The gas stands above it; the tables do
+    /// not change with it.
     pub inlet_k: f64,
     /// Air that forward speed pushes through the core whatever the rotor does, as a
     /// fraction of the idle flow.
