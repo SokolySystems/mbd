@@ -61,6 +61,9 @@ impl Default for BreakerState {
 /// the rating, down below it, and never under zero. At 1.0 a closed breaker opens and
 /// stays out until [`reset_breaker`]. An open breaker carries nothing, whatever `current_a`
 /// says, and cools. A short far above the rating trips it in one step.
+///
+/// Only an overload leaves heat: after an hour just under its rating a breaker trips no
+/// sooner than a cold one.
 pub fn step_breaker(
     spec: &BreakerSpec,
     state: &mut BreakerState,
@@ -151,6 +154,12 @@ pub struct ContactorState {
 /// reaches `pull_in_v`, and a closed one stays closed until `coil_v` falls below
 /// `drop_out_v`: it holds through a sag that would not have closed it, and a flat
 /// battery cannot close its own relay.
+///
+/// With its coil on the bus bar it loads, a contactor can chatter, as a real one does:
+/// closed, it pulls the coil below `drop_out_v`; open, the voltage comes back and
+/// closes it again. It moves at most once in each call, so it chatters at the rate of
+/// the calls. A host that wants another rate calls this no more often than the
+/// contactor can move, or takes the command away when it falls out.
 pub fn step_contactor(
     spec: &ContactorSpec,
     state: &mut ContactorState,

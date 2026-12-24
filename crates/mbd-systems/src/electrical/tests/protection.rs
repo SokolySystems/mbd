@@ -1,6 +1,7 @@
 use crate::electrical::{
-    BranchId, BreakerSpec, BreakerState, ContactorSpec, ContactorState, pull_breaker,
-    reset_breaker, step_breaker, step_contactor,
+    BranchId, BranchKind, BranchSpec, BreakerSpec, BreakerState, BusId, ContactorSpec,
+    ContactorState, ElectricalNetwork, SourceTerminal, pull_breaker, reset_breaker, step_breaker,
+    step_contactor,
 };
 use crate::error::SystemsError;
 
@@ -277,4 +278,70 @@ fn contactor_refuses_bad_input_and_changes_nothing() {
         assert!(refused(step_contactor(&good, &mut state, coil_v, false)));
     }
     assert!(state.closed);
+}
+
+/// Eight steps of a contactor of 0.005 ohm with its coil on the bus bar it loads,
+/// 20 V behind 0.05 ohm, and an armature of 0.025 ohm at rest behind it: the voltage
+/// of the coil and whether the contactor is closed after each.
+fn weak_start(drop_out_v: f64) -> Vec<(f64, bool)> {
+    let spec = ContactorSpec {
+        drop_out_v,
+        ..contactor()
+    };
+    let mut net = ElectricalNetwork::new();
+    net.add_bus(BusId(1)).unwrap();
+    net.add_bus(BusId(2)).unwrap();
+    let tie = BranchSpec {
+        id: spec.branch,
+        from: BusId(1),
+        to: BusId(2),
+        resistance_ohm: 0.005,
+        kind: BranchKind::Link,
+    };
+    net.add_branch(tie, false).unwrap();
+    for (branch, bus) in [(3, 1), (4, 2)] {
+        net.add_branch(BranchSpec::feeder(BranchId(branch), BusId(bus), 0.0), true)
+            .unwrap();
+    }
+    let source = SourceTerminal {
+        branch: BranchId(3),
+        open_circuit_v: 20.0,
+        resistance_ohm: 0.05,
+        limit_a: SourceTerminal::NO_LIMIT_A,
+        accepts_current: true,
+    };
+    let armature = SourceTerminal {
+        branch: BranchId(4),
+        open_circuit_v: 0.0,
+        resistance_ohm: 0.025,
+        limit_a: 0.0,
+        accepts_current: true,
+    };
+    let mut state = ContactorState::default();
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        let solution = net.solve(&[source, armature], &[]).unwrap();
+        let coil_v = solution.voltage_v(BusId(1)).unwrap();
+        step_contactor(&spec, &mut state, coil_v, true).unwrap();
+        net.set_closed(spec.branch, state.closed).unwrap();
+        seen.push((coil_v, state.closed));
+    }
+    seen
+}
+
+#[test]
+fn contactor_that_starves_its_own_coil_chatters_once_in_each_step() {
+    // Open, the coil has 20 V and pulls in at 18 V. Closed, 20 V round 0.08 ohm leave
+    // 7.5 V on it, below the 8 V at which it falls out.
+    for (step, (coil_v, closed)) in weak_start(8.0).into_iter().enumerate() {
+        let (expected_v, expected) = if step % 2 == 0 {
+            (20.0, true)
+        } else {
+            (7.5, false)
+        };
+        assert!((coil_v - expected_v).abs() < 1e-12, "{coil_v} V");
+        assert_eq!(closed, expected);
+    }
+    // One that falls out below 7 V holds at the same 7.5 V.
+    assert!(weak_start(7.0).into_iter().all(|(_, closed)| closed));
 }
