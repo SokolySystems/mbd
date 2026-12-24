@@ -5,12 +5,23 @@ use super::{GasGeneratorSpec, GasGeneratorState, lag_share};
 const POOL_TRACE_S: f64 = 1.0e-6;
 
 /// A fuel flow below this fraction of the idle fuel flow counts as none. Less than
-/// this reaching a flame neither lights it nor keeps it, air that could burn less than
-/// this is no air to a flame, and less than this joining the pool is not reported as
+/// this reaching a flame neither lights it nor keeps it, a flame whose air lets it burn
+/// less than this is out, and less than this joining the pool is not reported as
 /// pooling. So an amount that is physically nothing, such as what a subtraction leaves
 /// over, never decides whether there is a flame, and a flame whose fuel or air is
 /// running out ends in a finite time.
 const FLOW_TRACE: f64 = 1.0e-6;
+
+/// Fuel whose heat a flame loses to the metal around it, as a fraction of the idle fuel
+/// flow. The heat a flame makes falls with its air and the heat it loses hardly does, so
+/// in air that burns no more than this it cannot keep itself hot: the least air for a
+/// flame is a hundredth of the air the idle fuel needs.
+///
+/// An estimate, not a measurement. A combustor that idles on 0.03 kg/s makes about
+/// 1.3 MW and has some 0.1 m² of wall around its flame. A flame 1500 K hotter than that
+/// wall gives it 10 to 20 kW by radiation and convection, about a hundredth of the heat
+/// at idle. A rotor fast enough to spray its fuel moves many times this air.
+const FLAME_LOSS: f64 = 0.01;
 
 /// Where the fuel metered in one step went.
 pub(super) struct FuelSplit {
@@ -56,6 +67,18 @@ pub(super) fn split_fuel(
     }
 }
 
+/// Most fuel a flame can burn in `air`, a fraction of the idle flow, kg/s: what that air
+/// burns completely, which is `idle_burn_limit_kg_s` times `air`, from twice what the
+/// flame loses to the metal up. Below that it falls faster than the air and is nothing
+/// where the loss takes all, so a flame whose air runs out cools down to the inlet and
+/// does not go out from full heat.
+pub(super) fn burnable_kg_s(spec: &GasGeneratorSpec, air: f64) -> f64 {
+    let air_burns_kg_s = spec.idle_burn_limit_kg_s * air;
+    let lost_kg_s = spec.idle_fuel_kg_s * FLAME_LOSS;
+    let over_the_loss_kg_s = (air_burns_kg_s - lost_kg_s).max(0.0);
+    air_burns_kg_s.min(2.0 * over_the_loss_kg_s)
+}
+
 /// What the flame did with the fuel of one step.
 pub(super) struct Burn {
     /// Whether there was a flame.
@@ -69,7 +92,7 @@ pub(super) struct Burn {
 }
 
 /// Lights, feeds or puts out the flame. It burns the spray first and then the pool,
-/// and in all no more than `most_kg_s`, which is what its air allows: spray beyond that
+/// and in all no more than `most_kg_s`, which is what [`burnable_kg_s`] gives: spray beyond that
 /// joins the pool, and pooled fuel beyond that stays there. With no flame the pool
 /// drains and all that comes out of the nozzles joins it. Whether there is a flame
 /// turns on flows of at least a trace, never on whether an amount is above zero.

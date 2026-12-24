@@ -54,9 +54,9 @@ pub struct GasGeneratorSpec {
     pub idle_fuel_kg_s: f64,
     /// Fuel that the idle air flow burns completely, kg/s: the air of an air fraction
     /// of one, not the air at full speed. A flame burns no more than this times the
-    /// air fraction at the present speed, ram fraction added; what reaches it beyond
-    /// that stays in the pool. A core idles lean, so this is several times
-    /// `idle_fuel_kg_s`.
+    /// air fraction at the present speed, ram fraction added, and less in very little air
+    /// (see [`step_gas_generator`]); what reaches it beyond that stays in the pool. A
+    /// core idles lean, so this is several times `idle_fuel_kg_s`.
     pub idle_burn_limit_kg_s: f64,
     /// Below this speed fraction what comes out of the nozzles does not spray; it
     /// dribbles into the pool.
@@ -213,8 +213,16 @@ pub struct GasGeneratorStepOutput {
 /// all that it goes out. It burns no more than its air allows, `idle_burn_limit_kg_s`
 /// times the air fraction at this speed with the ram fraction added: spray beyond
 /// that joins the pool and pooled fuel beyond that stays there, so a big pool burns
-/// longer, not harder. In air that could burn less than a trace nothing burns: no
-/// flame lights, and one that was lit goes out.
+/// longer, not harder.
+///
+/// Least air: a flame gives heat to the metal around it however little it burns, taken
+/// here as the heat of a hundredth of the idle fuel. In air that burns no more than that,
+/// `0.01 * idle_fuel_kg_s / idle_burn_limit_kg_s` of the idle flow, no flame lights and
+/// one that was lit goes out, on spray, dribble or pool alike. In up to twice that air a
+/// flame burns only part of what the air could, from nothing to all of it, so the gas
+/// cools to the inlet without a step as the air runs out. A core that stops turning goes
+/// cold by this, with its fuel on and in air that hardly moves; in more air than that a
+/// pool burns on in a rotor at rest.
 ///
 /// A trace is a millionth of the idle fuel flow, and a pool counts as empty below what
 /// that flow delivers in a millionth of a second. Whether there is a flame never turns
@@ -246,7 +254,7 @@ pub fn step_gas_generator(
     let speed_fraction = state.speed_rad_s / spec.full_speed_rad_s;
     let air = spec.air_fraction.eval(speed_fraction) + input.ram_fraction;
     let fuel = combustor::split_fuel(spec, state, input.fuel_kg_s, speed_fraction, dt_s);
-    let most_kg_s = spec.idle_burn_limit_kg_s * air;
+    let most_kg_s = combustor::burnable_kg_s(spec, air);
     let flame = combustor::burn(spec, state, &fuel, input.spark, most_kg_s, dt_s);
     let burnt_fuel_kg_s = flame.burnt_fuel_kg_s;
     check_finite("gas_generator.burnt_fuel_kg_s", burnt_fuel_kg_s)?;

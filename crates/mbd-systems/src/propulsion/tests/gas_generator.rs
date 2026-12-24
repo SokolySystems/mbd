@@ -6,6 +6,7 @@ use crate::propulsion::{
 };
 
 mod beyond_tables;
+mod hung_start;
 mod refusal;
 mod trace;
 
