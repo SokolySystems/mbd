@@ -9,9 +9,10 @@ use super::volts::{Volts, add, entry};
 const NET_FLOOR: f64 = 1.0e-12;
 
 impl Circuit {
-    /// Blocks every one-way link that leads away from bus bars on which nothing gives
-    /// current; true when it blocked one. The voltages are those at which the present
-    /// states have come to rest.
+    /// Lets go of bus bars on which nothing gives current: blocks every one-way link
+    /// that leads away from them and takes the terminals there that can only take
+    /// current out of the equations; true when it changed one. The voltages are those
+    /// at which the present states have come to rest.
     ///
     /// A bus bar is fed when a terminal on it gives current or when a fed bus bar
     /// reaches it through ties that pass. All the others can only take, and all that
@@ -19,7 +20,9 @@ impl Circuit {
     /// Kirchhoff's law these can carry nothing but what is taken, backwards. That
     /// holds however little it is, and it needs no comparison of voltages. While such
     /// a link counts as conducting it holds its bus bars up at the voltage of its far
-    /// end. Blocked, it lets them come down to whatever feeds them.
+    /// end. Blocked, it lets them come down to whatever feeds them. In the same way a
+    /// terminal that can only take, such as a motor that turns, has nothing to take
+    /// there but what rounding left, and would hold them up at its own voltage.
     ///
     /// A terminal that accepts no current and is not blocked gives, if only nothing.
     /// One that accepts current takes when its bus bar stands above it. Where no
@@ -46,6 +49,11 @@ impl Circuit {
                 tie.conducting = false;
                 changed = true;
             }
+        }
+        let taking = self.sources.iter_mut().filter(|source| source.only_takes());
+        for source in taking.filter(|source| !is_live(&fed, source.node)) {
+            source.mode = SourceMode::Limited;
+            changed = true;
         }
         changed
     }

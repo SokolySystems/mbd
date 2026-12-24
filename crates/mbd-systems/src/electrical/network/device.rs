@@ -184,6 +184,11 @@ impl Source {
         self.fed && self.gives() && self.mode != SourceMode::Blocked
     }
 
+    /// Whether it is written as holding its bus bar though it can only take current.
+    pub(super) fn only_takes(&self) -> bool {
+        self.fed && !self.gives() && self.mode == SourceMode::Thevenin
+    }
+
     /// Whether its bus bar stands under its own voltage.
     pub(super) fn is_above(&self, volts: &Volts) -> bool {
         volts.under(self.open_circuit_v, self.node) > 0.0

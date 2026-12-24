@@ -47,7 +47,7 @@
 //!    on them until an element reaches a limit, and with none left over they come down
 //!    until a link feeds them or they reach 0 V. A one-way link that leads away from
 //!    bus bars on which nothing gives current does not conduct, however small the load
-//!    there is.
+//!    there is, and a terminal that can only take current does not hold them up.
 //! 4. Shed. A constant-current or constant-power load holds only while its bus bar
 //!    stands at or above the voltage that leaves it its least voltage past its feeder.
 //!    The voltages of a descent stand at or above the solution, so the first load

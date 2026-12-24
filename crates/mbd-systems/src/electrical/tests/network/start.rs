@@ -81,3 +81,39 @@ fn shared_bus_holds_at_every_speed_of_the_start() {
         assert_cross_fed(&solution, back_emf_v);
     }
 }
+
+#[test]
+fn turning_motor_does_not_hold_up_a_bus_it_cannot_feed() {
+    // A full battery and a motor that turns too fast to draw, joined by a closed
+    // contactor, on either side of it; ground power on a bus bar of its own; nothing
+    // draws. The motor can only take, so both bus bars stand at the battery.
+    for step in 1..=1000_u32 {
+        let contactor_ohm = 1e-6 * f64::from(step);
+        for (battery_on, motor_on) in [(1, 2), (2, 1)] {
+            let mut net = network(
+                &[1, 2, 3],
+                &[
+                    feeder(1, battery_on, 0.0),
+                    feeder(2, motor_on, 0.0),
+                    feeder(3, 3, 0.0),
+                    tie(4, 1, 2, contactor_ohm, BranchKind::Link),
+                ],
+            );
+            let full = SourceTerminal {
+                accepts_current: false,
+                ..source(1, 22.0, 0.039)
+            };
+            let turning = limited(2, 26.2, 0.044, 0.0);
+            let solution = net
+                .solve(&[full, turning, source(3, 28.0, 0.02)], &[])
+                .unwrap();
+            for (bus, volts) in [(1, 22.0), (2, 22.0), (3, 28.0)] {
+                let bus_v = volt(&solution, bus);
+                assert!(
+                    (bus_v - volts).abs() <= 1e-9,
+                    "{contactor_ohm} ohm, battery on {battery_on}: bus {bus} at {bus_v} V"
+                );
+            }
+        }
+    }
+}
