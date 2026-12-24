@@ -99,6 +99,49 @@ fn constant_power_load_the_source_cannot_carry_is_shed() {
     assert!(solution.settled);
 }
 
+/// The voltage of a bus bar and the power of a load of `watt` that needs 10 V, behind
+/// a feeder of 0.05 ohm on a source of `volts` that does not give way.
+fn behind_a_long_feeder(volts: f64, watt: f64) -> (f64, f64) {
+    let mut net = network(&[1], &[feeder(10, 1, 0.0), feeder(11, 1, 0.05)]);
+    let law = LoadLaw::Power {
+        watt,
+        least_v: 10.0,
+    };
+    let solution = net
+        .solve(&[source(10, volts, 1e-9)], &[consumer(1, 11, law)])
+        .unwrap();
+    (volt(&solution, 1), solution.load_power_w[0])
+}
+
+#[test]
+fn feeder_sets_the_least_voltage_of_a_constant_power_load() {
+    // 3,200 W through 0.05 ohm: V = u + 160 / u at the bus bar for u at the load, at
+    // the least 2 * sqrt(160) = 25.298 V with u = 12.649 V. The load's own 10 V would
+    // ask for 26 V, and at 25.298 V it still has 2.6 V to spare.
+    let least = 2.0 * libm::sqrt(160.0);
+    for above in [1e-6, 1e-3, 0.1, 0.5, 0.702, 2.0] {
+        let (bus_v, power_w) = behind_a_long_feeder(least + above, 3200.0);
+        assert_close(bus_v, least + above, 1e-6);
+        assert_close(power_w, 3200.0, 1e-9);
+    }
+    for under in [1e-6, 1e-3, 0.1, 2.0] {
+        let (bus_v, power_w) = behind_a_long_feeder(least - under, 3200.0);
+        assert_close(bus_v, least - under, 1e-12);
+        assert_eq!(power_w, 0.0);
+    }
+}
+
+#[test]
+fn load_sets_its_own_least_voltage_behind_a_short_feeder() {
+    // 500 W through 0.05 ohm at the load's least 10 V: 50 A, 2.5 V in the feeder. The
+    // feeder alone would let the bus bar come down to 2 * sqrt(25) = 10 V.
+    for (volts, watt) in [(12.5 + 1e-6, 500.0), (12.5 - 1e-6, 0.0), (11.0, 0.0)] {
+        let (bus_v, power_w) = behind_a_long_feeder(volts, 500.0);
+        assert_close(bus_v, volts, 1e-7);
+        assert_close(power_w, watt, 1e-9);
+    }
+}
+
 #[test]
 fn constant_current_load_counts_its_feeder() {
     let mut net = network(&[1], &[feeder(10, 1, 0.0), feeder(11, 1, 0.1)]);
