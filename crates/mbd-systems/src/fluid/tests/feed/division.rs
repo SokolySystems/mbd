@@ -5,7 +5,8 @@ use mbd_core::PowerRailState;
 
 use super::books::step_checked;
 use super::{
-    DEAD_V, DT_S, TANK_A, TANK_B, TANK_C, ask, close, feed_with, line, mass, network, system,
+    DEAD_V, DT_S, LIVE_V, NOTHING, TANK_A, TANK_B, TANK_C, ask, boost_pump, close, feed_with, line,
+    mass, network, system,
 };
 use crate::fluid::{CrossfeedSpec, FeedInput, FeedSystemSpec, TransferLineSpec, TransferLineState};
 
@@ -120,4 +121,76 @@ fn trickle_into_an_empty_tank_does_not_hold_back_the_full_one() {
         let left_kg = mass(&net, TANK_A) + mass(&net, TANK_B);
         assert!((left_kg - 310.01).abs() < 1.0e-9, "{left_kg} kg left");
     }
+}
+
+#[test]
+fn lines_on_one_tank_share_what_it_has_left() {
+    // One tank with 0.1 kg left, two lines on it and no crossfeed; each engine asks
+    // 0.5 kg/s. The lines are listed in either order.
+    for ids in [[1, 2], [2, 1]] {
+        let spec = FeedSystemSpec {
+            lines: vec![line(ids[0], TANK_A), line(ids[1], TANK_A)],
+            ..FeedSystemSpec::default()
+        };
+        let mut net = network(&[(TANK_A, 0.1)]);
+        let input = FeedInput {
+            demands: &[ask(1, 0.5), ask(2, 0.5)],
+            boost_bus_v: &[],
+            jet_motive_kg_s: &[],
+            crossfeed_open: &[],
+            dt_s: DT_S,
+        };
+        let out = step_checked(&spec, &mut net, &input).unwrap();
+        // The 0.1 kg is 0.2 kg/s over the step: 0.1 kg/s for each line.
+        assert!(close(out[0].delivered_kg_s, 0.1), "{out:?}");
+        assert!(close(out[1].delivered_kg_s, 0.1), "{out:?}");
+        assert_eq!(out[0], out[1]);
+        assert_eq!(mass(&net, TANK_A), 0.0);
+
+        // Nothing is left: neither line gets fuel, and neither shows a pressure.
+        let out = step_checked(&spec, &mut net, &input).unwrap();
+        assert_eq!(out, [NOTHING; 2]);
+    }
+}
+
+#[test]
+fn lines_joined_through_a_tank_and_a_crossfeed_are_fed_as_one() {
+    // Line 1 from tank A, whose pump runs; lines 2 and 3 from tank B, which has none.
+    // The crossfeed joins lines 1 and 2, and line 3 meets line 2 at tank B.
+    let spec = FeedSystemSpec {
+        lines: vec![line(3, TANK_B), line(2, TANK_B), line(1, TANK_A)],
+        boost_pumps: vec![boost_pump(TANK_A)],
+        crossfeeds: vec![CrossfeedSpec {
+            line_a: 1,
+            line_b: 2,
+        }],
+        ..FeedSystemSpec::default()
+    };
+    let mut net = network(&[(TANK_A, 400.0), (TANK_B, 400.0)]);
+    let mut input = FeedInput {
+        demands: &[ask(1, 0.25), ask(2, 0.25), ask(3, 0.25)],
+        boost_bus_v: &[LIVE_V],
+        jet_motive_kg_s: &[],
+        crossfeed_open: &[true],
+        dt_s: DT_S,
+    };
+    let out = step_checked(&spec, &mut net, &input).unwrap();
+    // Tank A stands higher and gives the 0.75 kg/s alone, at 100 kPa + 200 kPa *
+    // (1 - (0.75 / 2)²) = 271.875 kPa. Each line loses 80 kPa * 0.25² = 5 kPa.
+    for engine in &out {
+        assert_eq!(engine.delivered_kg_s, 0.25);
+        assert!(close(engine.pressure_pa, 266_875.0), "{engine:?}");
+    }
+    assert!(close(mass(&net, TANK_A), 399.625));
+    assert_eq!(mass(&net, TANK_B), 400.0);
+
+    // Crossfeed closed: lines 2 and 3 are back on tank B's 100 kPa, 95 kPa at the
+    // engine, and line 1 has tank A alone: 100 kPa + 200 kPa * (1 - (0.25 / 2)²) - 5 kPa.
+    input.crossfeed_open = &[false];
+    let out = step_checked(&spec, &mut net, &input).unwrap();
+    assert!(close(out[0].pressure_pa, 95_000.0));
+    assert!(close(out[1].pressure_pa, 95_000.0));
+    assert!(close(out[2].pressure_pa, 291_875.0));
+    assert!(close(mass(&net, TANK_A), 399.5));
+    assert!(close(mass(&net, TANK_B), 399.75));
 }

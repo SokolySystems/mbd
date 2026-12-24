@@ -139,8 +139,9 @@ pub struct FeedInput<'a> {
 
 /// Feeds every line for `input.dt_s` and takes what is delivered out of the tanks.
 ///
-/// Lines joined by open crossfeeds form one group; a line with no open crossfeed is a
-/// group of its own. For each group, in the order of its first line:
+/// Lines that draw from the same tank share its fuel, and so do lines joined by an open
+/// crossfeed: all lines that share fuel in this way form one group. For each group, in
+/// the order of its first line:
 ///
 /// 1. What the group asks is the sum of the demands behind open shut-off valves.
 /// 2. Its tanks that can feed (usable fuel over a covered outlet when the step begins)

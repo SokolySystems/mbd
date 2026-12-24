@@ -27,7 +27,7 @@ struct Source {
 struct Branch {
     /// Index of the line's tank among the sources.
     source: usize,
-    /// Smallest index among the lines that open crossfeeds join to this one.
+    /// Smallest index among the lines that share fuel with this one.
     group: usize,
     loss_pa_per_kg_s2: f64,
     /// Flow asked, kg/s; zero behind a closed shut-off valve.
@@ -144,10 +144,11 @@ fn gather_branches(
     Ok(branches)
 }
 
-/// Gives every line the smallest index among the lines that open crossfeeds join it to.
+/// Gives every line the smallest index among the lines it shares fuel with: those that
+/// draw from its tank, and those that open crossfeeds join it to.
 ///
-/// One sweep carries the smallest index at least one crossfeed further, so as many
-/// sweeps as there are lines settle any arrangement.
+/// One sweep carries the smallest index at least one tank or crossfeed further, so as
+/// many sweeps as there are lines settle any arrangement.
 fn join_groups(
     spec: &FeedSystemSpec,
     input: &FeedInput<'_>,
@@ -169,6 +170,12 @@ fn join_groups(
             if let Some(branch) = branches.get_mut(index_b) {
                 branch.group = lowest;
             }
+        }
+        let seen: Vec<(usize, usize)> = branches.iter().map(|b| (b.source, b.group)).collect();
+        for branch in branches.iter_mut() {
+            let on_its_tank = seen.iter().filter(|(source, _)| *source == branch.source);
+            let lowest = on_its_tank.map(|&(_, group)| group).min();
+            branch.group = lowest.map_or(branch.group, |group| group.min(branch.group));
         }
     }
     Ok(())
