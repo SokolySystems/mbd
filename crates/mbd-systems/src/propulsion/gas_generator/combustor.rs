@@ -138,12 +138,10 @@ pub(super) fn burn(
             pooled_kg: (state.pooled_kg - drained_kg) + pooling_kg_s * dt_s,
         };
     }
-    let held_kg_s = if state.lit {
-        state.nozzle_burn_kg_s
-    } else {
-        0.0
-    };
-    let nozzle_burn_kg_s = (fuel.sprayed_kg_s + fuel.dribbled_kg_s.min(held_kg_s)).min(most_kg_s);
+    // A flame that was not there in the step before has lit on spray, and a step that
+    // sprays does not dribble: only a flame that lives on finds a dribble to hold.
+    let held_kg_s = fuel.dribbled_kg_s.min(state.nozzle_burn_kg_s);
+    let nozzle_burn_kg_s = (fuel.sprayed_kg_s + held_kg_s).min(most_kg_s);
     let share = lag_share(dt_s, spec.pool_burn_s);
     let wanted_kg = pool_take(state.pooled_kg, share, trace_kg);
     let taken_kg = wanted_kg.min((most_kg_s - nozzle_burn_kg_s) * dt_s);
