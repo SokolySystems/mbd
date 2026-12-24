@@ -53,6 +53,11 @@ pub struct FeedDemand {
     /// as the pressures in the tanks are. Fuel comes to the engine only while more than
     /// this pushes it, and an engine that is short of fuel stands at it, or lower where
     /// less than this pushes. Zero is an engine that draws its end down to nothing.
+    ///
+    /// While the tanks give less than their engines ask, the engine with the lower least
+    /// pressure is fed first, up to what its line lets through, and the others get the
+    /// rest. So give each engine the pressure it really stops at, and engines of one kind
+    /// the same: a zero left in beside a real value can put the other engine out.
     pub least_inlet_abs_pa: f64,
 }
 
