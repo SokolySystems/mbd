@@ -13,5 +13,6 @@ workspace = true
 [dependencies]
 glam = { workspace = true }
 libm = { workspace = true }
+mbd-airdata = { workspace = true }
 mbd-core = { workspace = true }
 thiserror = { workspace = true }

@@ -12,6 +12,11 @@ use crate::fluid::{
     FeedRegime, FluidNetwork, FluidSpecies, TankGeometry, TankId, TankSpec, TankState,
 };
 
+mod cell;
+mod machine;
+mod network;
+mod protection;
+
 fn make_spacecraft_tree() -> (ComponentTree, ComponentId, ComponentId) {
     let cm = ComponentId(0);
     let tree = ComponentTree::new([
