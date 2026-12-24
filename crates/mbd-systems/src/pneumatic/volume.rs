@@ -25,6 +25,12 @@
 //! whose inflow and outflow are equal and at its own temperature keeps its state bit for
 //! bit. Two limits follow from the same lines: an adiabatic outflow cools the gas along
 //! `T ∝ m^(γ − 1)`, and an empty volume filled from a supply at `T_s` ends at `γ T_s`.
+//!
+//! The outflow of a step leaves at the temperature the step begins with, so a step
+//! cannot take all the gas: every kilogram takes `c_p T` with it and the volume holds
+//! `c_v T` for each. [`gas_outflow_limit_kg`] is the most one step takes. An outflow
+//! beyond it is cut there, so the account above holds for every outflow a caller asks
+//! for.
 
 use mbd_core::AmbientGas;
 
@@ -101,16 +107,18 @@ impl GasVolumeState {
 /// What one step of a gas volume did.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GasVolumeStepOutput {
-    /// Outflow that left over the step, kg/s: the outflow asked for, or less when the
-    /// volume ran empty. A host that shares one outflow among several openings, or passes
-    /// it on to another volume, uses this figure and not the one it asked for.
+    /// Outflow that left over the step, kg/s: the outflow asked for, or less when it was
+    /// cut short. A host that shares one outflow among several openings, or passes it on
+    /// to another volume, uses this figure and not the one it asked for.
     pub outflow_kg_s: f64,
-    /// True when the outflow asked for more gas than there was: the volume gave what it
-    /// held and what entered during the step, and is now empty.
+    /// True when the outflow asked for more gas than [`gas_outflow_limit_kg`] allows: the
+    /// volume gave that much and no more. The mass and the energy of the step are kept
+    /// all the same, with `outflow_kg_s` as what left.
     pub outflow_limited: bool,
-    /// True when the temperature was held at [`GAS_TEMPERATURE_FLOOR_K`] or
-    /// [`GAS_TEMPERATURE_CEILING_K`]: the step was too long for the gas the volume holds,
-    /// and the energy of this step is not kept.
+    /// True when the energy of this step is not kept. Either the heat or the inflows of
+    /// the step would have taken the temperature outside [`GAS_TEMPERATURE_FLOOR_K`] to
+    /// [`GAS_TEMPERATURE_CEILING_K`], where it is held; or heat was given to, or taken
+    /// from, a volume with no gas in it. An outflow alone never sets it.
     pub temperature_limited: bool,
 }
 
@@ -147,20 +155,21 @@ pub fn gas_pressure_pa(
 /// does not count what enters the volume during the step either, so a host can ask
 /// every volume of a set for its limit before it steps any of them, and cut the flows
 /// that would take more: see the recipe in the [module text](crate::pneumatic).
+/// [`step_gas_volume`] holds to the same limit: it cuts an outflow that asks for more,
+/// and says so.
 pub fn gas_outflow_limit_kg(state: &GasVolumeState, gas: &AmbientGas) -> Result<f64, SystemsError> {
     state.validate()?;
     let (_, heat_ratio) = ideal_gas(gas)?;
-    check_finite(
-        "gas_volume.outflow_limit_kg",
-        outflow_limit_kg(state, heat_ratio),
-    )
+    Ok(outflow_limit_kg(state, heat_ratio))
 }
 
-/// `m (T − T_f) / (γ T − T_f)` for a state that passed its validation and `γ > 1`: the
-/// divisor is then at least `(γ − 1) T_f`.
+/// `m (T − T_f) / (γ T − T_f)` for a state that passed its validation and `γ > 1`. The
+/// divisor is then at least `(γ − 1) T_f`, and the share of the mass is worked out
+/// first: it lies between 0 and `1 / γ`, so the product is finite and below the mass.
 fn outflow_limit_kg(state: &GasVolumeState, heat_ratio: f64) -> f64 {
-    state.mass_kg * (state.temperature_k - GAS_TEMPERATURE_FLOOR_K)
-        / (heat_ratio * state.temperature_k - GAS_TEMPERATURE_FLOOR_K)
+    let share = (state.temperature_k - GAS_TEMPERATURE_FLOOR_K)
+        / (heat_ratio * state.temperature_k - GAS_TEMPERATURE_FLOOR_K);
+    state.mass_kg * share
 }
 
 /// Advances a gas volume by `dt_s`, keeping mass and energy.
@@ -175,14 +184,17 @@ fn outflow_limit_kg(state: &GasVolumeState, heat_ratio: f64) -> f64 {
 /// T' = T + dt (γ (Σ ṁ_i T_i − ṁ_out T) − (Σ ṁ_i − ṁ_out) T + Q / c_v) / m'
 /// ```
 ///
-/// The mass never goes below zero: an outflow that asks for more than the volume holds
-/// and receives in the step takes that much, leaves the volume empty at the temperature
-/// it had, and the result says so. Heat given to an empty volume is not kept. A step of
-/// zero length changes nothing.
+/// A step gives no more gas than [`gas_outflow_limit_kg`] allows, whatever enters in
+/// the same step. An outflow that asks for more is cut to that limit, which leaves the
+/// rest of the gas at [`GAS_TEMPERATURE_FLOOR_K`], and the result says so and tells
+/// what left. Cut short or not, the mass and the energy the gas gains are the mass and
+/// the energy that crossed the boundary, with the outflow of the result.
 ///
-/// The step is explicit: it is good while the mass that leaves in one step is well below
-/// `1 / γ` of the mass held. Beyond that the temperature is held inside its limits and
-/// the result says so.
+/// Heat can break that account, and the result says when it does. Heat that would take
+/// the temperature outside [`GAS_TEMPERATURE_FLOOR_K`] to [`GAS_TEMPERATURE_CEILING_K`]
+/// leaves it held at that limit, and so does an inflow given at a temperature far
+/// outside them. Heat given to a volume that holds no gas and receives none is not
+/// kept. A step of zero length changes nothing.
 ///
 /// Nothing is changed when the input is refused.
 pub fn step_gas_volume(
@@ -209,29 +221,47 @@ pub fn step_gas_volume(
         });
     }
 
-    let net_kg_s = inflow_kg_s - outflow_kg_s;
-    let mass_kg = check_finite("gas_volume.mass_kg", state.mass_kg + dt_s * net_kg_s)?;
+    // The gas the rest of the step starts from. An outflow within the limit leaves at
+    // the temperature of the volume, in the balance below. One beyond the limit is cut
+    // to it and taken first: by the definition of the limit that leaves the rest of the
+    // gas at the floor temperature, to which the inflows and the heat are then added.
+    let limit_kg = outflow_limit_kg(state, heat_ratio);
+    let outflow_limited = dt_s * outflow_kg_s > limit_kg;
+    let (held_kg, held_k, leaving_kg_s, given_kg_s) = if outflow_limited {
+        let rest_kg = state.mass_kg - limit_kg;
+        (rest_kg, GAS_TEMPERATURE_FLOOR_K, 0.0, limit_kg / dt_s)
+    } else {
+        let held_k = state.temperature_k;
+        (state.mass_kg, held_k, outflow_kg_s, outflow_kg_s)
+    };
+
+    let net_kg_s = inflow_kg_s - leaving_kg_s;
+    let mass_kg = check_finite("gas_volume.mass_kg", held_kg + dt_s * net_kg_s)?;
     if mass_kg <= 0.0 {
-        let available_kg_s = state.mass_kg / dt_s + inflow_kg_s;
+        // No gas was held and none came in: there is nothing for the heat to warm.
         state.mass_kg = 0.0;
         return Ok(GasVolumeStepOutput {
-            outflow_kg_s: outflow_kg_s.min(available_kg_s),
-            outflow_limited: outflow_kg_s > available_kg_s,
-            temperature_limited: false,
+            outflow_kg_s: given_kg_s,
+            outflow_limited,
+            temperature_limited: heat_w != 0.0,
         });
     }
 
     let specific_heat_v_j_kg_k = gas_constant_j_kg_k / (heat_ratio - 1.0);
-    let enthalpy_kg_k_s = inflow_kg_k_s - outflow_kg_s * state.temperature_k;
-    let heating_kg_k_s = heat_ratio * enthalpy_kg_k_s - net_kg_s * state.temperature_k
-        + heat_w / specific_heat_v_j_kg_k;
+    let enthalpy_kg_k_s = inflow_kg_k_s - leaving_kg_s * held_k;
+    let heating_kg_k_s =
+        heat_ratio * enthalpy_kg_k_s - net_kg_s * held_k + heat_w / specific_heat_v_j_kg_k;
+    // Only heat that is taken, or an inflow colder than the model allows, can carry the
+    // gas below the floor.
+    let can_fall =
+        heat_w < 0.0 || heat_ratio * inflow_kg_k_s < inflow_kg_s * GAS_TEMPERATURE_FLOOR_K;
     let (temperature_k, temperature_limited) =
-        limit_temperature(state.temperature_k + dt_s * heating_kg_k_s / mass_kg);
+        limit_temperature(held_k + dt_s * heating_kg_k_s / mass_kg, can_fall);
     state.mass_kg = mass_kg;
     state.temperature_k = temperature_k;
     Ok(GasVolumeStepOutput {
-        outflow_kg_s,
-        outflow_limited: false,
+        outflow_kg_s: given_kg_s,
+        outflow_limited,
         temperature_limited,
     })
 }
@@ -263,13 +293,22 @@ fn check_temperature(temperature_k: f64) -> Result<f64, SystemsError> {
     }
 }
 
-/// Holds a temperature inside the limits of the model; the flag tells that it had to.
-fn limit_temperature(temperature_k: f64) -> (f64, bool) {
+/// Holds a temperature inside the limits of the model; the flag tells that the energy
+/// of the step was not kept for it.
+///
+/// `can_fall` tells whether the heat and the inflows of the step can carry the gas
+/// below the floor at all. When they cannot, an outflow within its limit leaves the gas
+/// at or above the floor, so a figure a hair below it is the rounding of that limit and
+/// not lost energy.
+fn limit_temperature(temperature_k: f64, can_fall: bool) -> (f64, bool) {
     if temperature_k > GAS_TEMPERATURE_CEILING_K {
         (GAS_TEMPERATURE_CEILING_K, true)
     } else if temperature_k >= GAS_TEMPERATURE_FLOOR_K {
         (temperature_k, false)
     } else {
-        (GAS_TEMPERATURE_FLOOR_K, true)
+        (
+            GAS_TEMPERATURE_FLOOR_K,
+            can_fall || !temperature_k.is_finite(),
+        )
     }
 }

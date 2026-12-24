@@ -1,10 +1,9 @@
 use mbd_core::AmbientGas;
 
-use super::{air, close};
+use super::{air, balanced_step, close};
 use crate::pneumatic::{
     GasVolumeSpec, GasVolumeState, OrificeSpec, RegulatorSpec, critical_pressure_ratio,
     gas_pressure_pa, orifice_flow_between_kg_s, orifice_flow_kg_s, regulator_flow_kg_s,
-    step_gas_volume,
 };
 
 /// Steps two volumes joined by an orifice: what leaves one enters the other, with the
@@ -25,11 +24,11 @@ fn exchange(
     let b_k = b.temperature_k;
     let flow = orifice_flow_between_kg_s(orifice, a_pa, a_k, b_pa, b_k, gas).unwrap();
     if flow >= 0.0 {
-        let out = step_gas_volume(spec_a, a, &[], flow, 0.0, gas, dt_s).unwrap();
-        step_gas_volume(spec_b, b, &[(out.outflow_kg_s, a_k)], 0.0, 0.0, gas, dt_s).unwrap();
+        let out = balanced_step(spec_a, a, &[], flow, 0.0, gas, dt_s);
+        balanced_step(spec_b, b, &[(out.outflow_kg_s, a_k)], 0.0, 0.0, gas, dt_s);
     } else {
-        let out = step_gas_volume(spec_b, b, &[], -flow, 0.0, gas, dt_s).unwrap();
-        step_gas_volume(spec_a, a, &[(out.outflow_kg_s, b_k)], 0.0, 0.0, gas, dt_s).unwrap();
+        let out = balanced_step(spec_b, b, &[], -flow, 0.0, gas, dt_s);
+        balanced_step(spec_a, a, &[(out.outflow_kg_s, b_k)], 0.0, 0.0, gas, dt_s);
     }
 }
 
@@ -96,7 +95,7 @@ fn a_bottle_empties_through_a_choked_orifice_along_the_isothermal_exponential() 
         let flow = orifice_flow_kg_s(&orifice, pressure_pa, state.temperature_k, outside_pa, &gas)
             .unwrap();
         let heat_w = flow * r * state.temperature_k;
-        let out = step_gas_volume(&bottle, &mut state, &[], flow, heat_w, &gas, dt_s).unwrap();
+        let out = balanced_step(&bottle, &mut state, &[], flow, heat_w, &gas, dt_s);
         assert!(!out.outflow_limited && !out.temperature_limited);
     }
 
@@ -138,7 +137,7 @@ fn an_adiabatic_blowdown_cools_along_the_isentrope() {
         let pressure_pa = gas_pressure_pa(&bottle, &state, r).unwrap();
         let flow =
             orifice_flow_kg_s(&orifice, pressure_pa, state.temperature_k, 1.0e5, &gas).unwrap();
-        let out = step_gas_volume(&bottle, &mut state, &[], flow, 0.0, &gas, dt_s).unwrap();
+        let out = balanced_step(&bottle, &mut state, &[], flow, 0.0, &gas, dt_s);
         assert!(!out.outflow_limited && !out.temperature_limited);
     }
     // Most of the gas has gone and what is left is cold.
@@ -209,7 +208,7 @@ fn a_small_leak_from_a_large_volume_gives_the_closed_form_decay_rate() {
         let leak = orifice_flow_kg_s(&hole, start_pa, 295.0, outside_pa, &gas).unwrap();
         assert!(leak > 0.005);
         assert!(leak < 0.02);
-        step_gas_volume(&spec, &mut state, &[], leak, 0.0, &gas, 1.0).unwrap();
+        balanced_step(&spec, &mut state, &[], leak, 0.0, &gas, 1.0);
         let rate_pa_s = gas_pressure_pa(&spec, &state, r).unwrap() - start_pa;
         assert!(close(rate_pa_s, -g * r * 295.0 * leak / 30.0, 1e-9));
         assert!(close(rate_pa_s / start_pa, -g * leak / start_kg, 1e-9));
@@ -276,7 +275,7 @@ impl Fed {
             self.greatest_jump_kg_s = self.greatest_jump_kg_s.max((flow - self.flow_kg_s).abs());
             self.flow_kg_s = flow;
             let inflows = [(flow, SUPPLY_K)];
-            let out = step_gas_volume(
+            let out = balanced_step(
                 &self.volume,
                 &mut self.state,
                 &inflows,
@@ -284,8 +283,7 @@ impl Fed {
                 0.0,
                 &self.gas,
                 DT_S,
-            )
-            .unwrap();
+            );
             assert!(!out.outflow_limited && !out.temperature_limited);
             let pressure_pa = self.pressure_pa();
             lowest_pa = lowest_pa.min(pressure_pa);
