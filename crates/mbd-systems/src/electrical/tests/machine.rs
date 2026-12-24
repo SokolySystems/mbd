@@ -10,14 +10,17 @@ use crate::electrical::{
 };
 use crate::error::SystemsError;
 
-/// 0.05 V·s/rad behind 0.025 ohm; as a generator 28.5 V up to 300 A from 400 rad/s;
-/// 0.01 N·m of drag for each rad/s.
+mod generator;
+
+/// 0.05 V·s/rad behind 0.025 ohm; as a generator 28.5 V, falling by 0.001 V for each
+/// ampere, up to 300 A from 400 rad/s; 0.01 N·m of drag for each rad/s.
 fn spec() -> StarterGeneratorSpec {
     StarterGeneratorSpec {
         component: ComponentId(4),
         volt_per_rad_s: 0.05,
         armature_ohm: 0.025,
         regulated_v: 28.5,
+        regulation_ohm: 0.001,
         rated_a: 300.0,
         cut_in_rad_s: 400.0,
         drag_nm_per_rad_s: 0.01,
@@ -32,7 +35,7 @@ fn machine_that_is_off_is_off_the_network_and_only_drags() {
         let terminal = machine_terminal(&spec, MachineMode::Off, shaft_rad_s, BranchId(3));
         assert_eq!(terminal.unwrap(), None);
         // 0.01 N·m for each rad/s against the shaft, whatever current the host names.
-        let torque_nm = machine_torque_nm(&spec, MachineMode::Off, 50.0, shaft_rad_s).unwrap();
+        let torque_nm = machine_torque_nm(&spec, MachineMode::Off, 50.0, 0.0, shaft_rad_s).unwrap();
         assert_close(torque_nm, -0.01 * shaft_rad_s, 1e-12);
     }
 }
@@ -63,10 +66,10 @@ fn motor_torque_is_its_constant_times_the_current_less_the_drag() {
     let spec = spec();
     // A motor takes current, so the current of its terminal is negative.
     // At rest with 480 A: 0.05 N·m/A * 480 A.
-    let torque_nm = machine_torque_nm(&spec, MachineMode::Motor, -480.0, 0.0).unwrap();
+    let torque_nm = machine_torque_nm(&spec, MachineMode::Motor, -480.0, 12.0, 0.0).unwrap();
     assert_close(torque_nm, 24.0, 1e-12);
     // At 200 rad/s with 280 A: 14 N·m less 2 N·m of drag.
-    let torque_nm = machine_torque_nm(&spec, MachineMode::Motor, -280.0, 200.0).unwrap();
+    let torque_nm = machine_torque_nm(&spec, MachineMode::Motor, -280.0, 17.0, 200.0).unwrap();
     assert_close(torque_nm, 12.0, 1e-12);
     // Power: 10 V of back-EMF and 7 V in the armature make 17 V at the posts, and
     // 17 V * 280 A is what goes to the shaft before drag plus what heats the armature.
@@ -83,17 +86,18 @@ fn generator_comes_on_at_its_least_speed() {
         assert_eq!(terminal.unwrap(), None);
         // Off the network it only drags.
         let torque_nm =
-            machine_torque_nm(&spec, MachineMode::Generator, 100.0, shaft_rad_s).unwrap();
+            machine_torque_nm(&spec, MachineMode::Generator, 100.0, 28.0, shaft_rad_s).unwrap();
         assert_close(torque_nm, -0.01 * shaft_rad_s, 1e-12);
     }
     for shaft_rad_s in [400.0, 900.0] {
         let terminal = machine_terminal(&spec, MachineMode::Generator, shaft_rad_s, BranchId(3));
-        // The regulator holds the same voltage at every speed, gives up to its limit
-        // and lets nothing back in.
+        // The regulator holds the same voltage at every speed behind its own small
+        // droop, not behind the armature, gives up to its limit and lets nothing
+        // back in.
         let expected = SourceTerminal {
             branch: BranchId(3),
             open_circuit_v: 28.5,
-            resistance_ohm: 0.025,
+            resistance_ohm: 0.001,
             limit_a: 300.0,
             accepts_current: false,
         };
@@ -104,15 +108,17 @@ fn generator_comes_on_at_its_least_speed() {
 #[test]
 fn generator_loads_the_shaft_with_the_power_it_makes() {
     let spec = spec();
-    // 200 A at 500 rad/s: 28.5 V * 200 A / 500 rad/s = 11.4 N·m, and 5 N·m of drag.
-    let torque_nm = machine_torque_nm(&spec, MachineMode::Generator, 200.0, 500.0).unwrap();
-    assert_close(torque_nm, -16.4, 1e-12);
-    // What the shaft gives beyond the drag is what reaches the bus bar, at
-    // 28.5 V - 200 A * 0.025 ohm = 23.5 V, plus what heats the armature.
+    // 200 A at 500 rad/s leave the posts at 28.5 V - 200 A * 0.001 ohm = 28.3 V, and
+    // the armature loses 200 A * 0.025 ohm = 5 V more inside: 33.3 V * 200 A over
+    // 500 rad/s = 13.32 N·m, and 5 N·m of drag.
+    let torque_nm = machine_torque_nm(&spec, MachineMode::Generator, 200.0, 28.3, 500.0).unwrap();
+    assert_close(torque_nm, -18.32, 1e-12);
+    // What the shaft gives beyond the drag is what leaves the posts plus what heats
+    // the armature.
     let from_shaft_w = (-torque_nm - 0.01 * 500.0) * 500.0;
-    assert_close(from_shaft_w, 23.5 * 200.0 + 200.0 * 200.0 * 0.025, 1e-12);
+    assert_close(from_shaft_w, 28.3 * 200.0 + 200.0 * 200.0 * 0.025, 1e-12);
     // With no current it only drags.
-    let torque_nm = machine_torque_nm(&spec, MachineMode::Generator, 0.0, 500.0).unwrap();
+    let torque_nm = machine_torque_nm(&spec, MachineMode::Generator, 0.0, 28.5, 500.0).unwrap();
     assert_close(torque_nm, -5.0, 1e-12);
 }
 
@@ -125,7 +131,7 @@ fn machine_gives_the_same_bits_twice() {
             let shaft_rad_s = 13.7 * f64::from(step);
             for mode in [MachineMode::Off, MachineMode::Motor, MachineMode::Generator] {
                 let terminal = machine_terminal(&spec, mode, shaft_rad_s, BranchId(3)).unwrap();
-                let torque_nm = machine_torque_nm(&spec, mode, -31.0, shaft_rad_s).unwrap();
+                let torque_nm = machine_torque_nm(&spec, mode, -31.0, 20.0, shaft_rad_s).unwrap();
                 seen.push((terminal, torque_nm.to_bits()));
             }
         }
@@ -151,6 +157,10 @@ fn machine_refuses_bad_input() {
             ..good
         },
         StarterGeneratorSpec {
+            regulation_ohm: -0.001,
+            ..good
+        },
+        StarterGeneratorSpec {
             rated_a: -1.0,
             ..good
         },
@@ -170,20 +180,30 @@ fn machine_refuses_bad_input() {
         assert!(refused(spec.validate()));
         let terminal = machine_terminal(&spec, MachineMode::Motor, 100.0, BranchId(3));
         assert!(refused(terminal.map(|_| ())));
-        let torque = machine_torque_nm(&spec, MachineMode::Motor, -10.0, 100.0);
+        let torque = machine_torque_nm(&spec, MachineMode::Motor, -10.0, 20.0, 100.0);
         assert!(refused(torque.map(|_| ())));
     }
     for shaft_rad_s in [-1.0, f64::NAN, f64::INFINITY] {
         let terminal = machine_terminal(&good, MachineMode::Motor, shaft_rad_s, BranchId(3));
         assert!(refused(terminal.map(|_| ())));
-        let torque = machine_torque_nm(&good, MachineMode::Off, 0.0, shaft_rad_s);
+        let torque = machine_torque_nm(&good, MachineMode::Off, 0.0, 20.0, shaft_rad_s);
         assert!(refused(torque.map(|_| ())));
     }
     // The largest current there is gives a generator a torque that is no number.
     for current_a in [f64::NAN, f64::INFINITY, f64::MAX] {
-        let torque = machine_torque_nm(&good, MachineMode::Generator, current_a, 500.0);
+        let torque = machine_torque_nm(&good, MachineMode::Generator, current_a, 28.0, 500.0);
         assert!(refused(torque.map(|_| ())));
     }
+    for terminal_v in [-1.0, f64::NAN, f64::INFINITY] {
+        let torque = machine_torque_nm(&good, MachineMode::Generator, 10.0, terminal_v, 500.0);
+        assert!(refused(torque.map(|_| ())));
+    }
+    // A regulator without droop is a good machine; its feeder must then have resistance.
+    let stiff = StarterGeneratorSpec {
+        regulation_ohm: 0.0,
+        ..good
+    };
+    assert_eq!(stiff.validate(), Ok(()));
 }
 
 const BATTERY_BUS: BusId = BusId(1);
@@ -292,8 +312,16 @@ impl StartRig {
             dt_s,
         )
         .unwrap();
-        let torque_nm =
-            machine_torque_nm(&self.machine, mode, machine_a, self.shaft_rad_s).unwrap();
+        // The feeder of the machine has no resistance: its posts are its bus bar.
+        let starter_bus_v = solution.voltage_v(STARTER_BUS).unwrap();
+        let torque_nm = machine_torque_nm(
+            &self.machine,
+            mode,
+            machine_a,
+            starter_bus_v,
+            self.shaft_rad_s,
+        )
+        .unwrap();
         let battery_bus_v = solution.voltage_v(BATTERY_BUS).unwrap();
         step_breaker(&self.breaker, &mut self.breaker_state, battery_a, dt_s).unwrap();
         step_contactor(
@@ -311,7 +339,7 @@ impl StartRig {
             .unwrap();
         Instant {
             battery_bus_v,
-            starter_bus_v: solution.voltage_v(STARTER_BUS).unwrap(),
+            starter_bus_v,
             battery_a,
             battery_posts_v: output.terminal_v,
             torque_nm,
@@ -395,16 +423,28 @@ fn generator_recharges_the_battery_through_the_same_contactor() {
     assert_close(apart.battery_bus_v, 24.0, 1e-12);
     assert_close(apart.torque_nm, -5.0, 1e-12);
     assert!(rig.contactor_state.closed);
-    // Joined: 28.5 V against 24 V round 0.025 + 0.005 + 0.02 ohm charge with 90 A.
+    // Joined: 28.5 V against 24 V round 0.001 + 0.005 + 0.02 ohm of regulation,
+    // contactor and battery charge with 4.5 V / 0.026 ohm, about 173 A.
     let joined = rig.step(MachineMode::Generator, true, DT_S);
-    assert_close(joined.battery_a, -90.0, 1e-12);
-    assert_close(joined.battery_bus_v, 24.0 + 90.0 * 0.02, 1e-12);
-    assert_close(joined.starter_bus_v, 28.5 - 90.0 * 0.025, 1e-12);
-    assert_close(joined.battery_posts_v, 25.8, 1e-12);
-    // 28.5 V * 90 A / 500 rad/s = 5.13 N·m against the shaft, and 5 N·m of drag.
-    assert_close(joined.torque_nm, -10.13, 1e-12);
-    // 90 A for half a second, nine tenths of it stored.
-    assert_close(rig.cell.charge_ah, 38.0 + 90.0 * 0.5 / 3600.0 * 0.9, 1e-12);
+    let charge_a = 4.5 / 0.026;
+    assert_close(joined.battery_a, -charge_a, 1e-12);
+    assert_close(joined.battery_bus_v, 24.0 + charge_a * 0.02, 1e-12);
+    assert_close(joined.starter_bus_v, 28.5 - charge_a * 0.001, 1e-12);
+    assert_close(joined.battery_posts_v, 24.0 + charge_a * 0.02, 1e-12);
+    // The shaft gives what leaves the posts and what heats the armature of
+    // 0.025 ohm, over 500 rad/s, and 5 N·m of drag.
+    let inside_v = joined.starter_bus_v + charge_a * 0.025;
+    assert_close(
+        joined.torque_nm,
+        -(inside_v * charge_a / 500.0 + 5.0),
+        1e-12,
+    );
+    // That current for half a second, nine tenths of it stored.
+    assert_close(
+        rig.cell.charge_ah,
+        38.0 + charge_a * 0.5 / 3600.0 * 0.9,
+        1e-12,
+    );
     // Without the command the contactor opens, and the bus bars part again.
     rig.step(MachineMode::Generator, false, DT_S);
     assert!(!rig.contactor_state.closed);
