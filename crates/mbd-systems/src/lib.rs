@@ -49,7 +49,8 @@ pub use fluid::{
 pub use hydraulic::{
     AccumulatorSpec, AccumulatorState, ActuatorDemand, ActuatorSpec, ActuatorState,
     HydraulicPumpSpec, OpenCentreInput, OpenCentreOutput, OpenCentreSpec, OpenCentreState,
-    accumulator_pressure_pa, polytropic_pressure_pa, step_accumulator, step_open_centre,
+    accumulator_gas_pressure_pa, accumulator_pressure_pa, polytropic_pressure_pa, step_accumulator,
+    step_open_centre,
 };
 pub use payload::{drop_payload_mass, transfer_payload_mass};
 pub use propulsion::{

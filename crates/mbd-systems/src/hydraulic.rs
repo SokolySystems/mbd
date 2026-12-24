@@ -5,7 +5,9 @@
 //! [`step_open_centre`], which reads the shaft speeds of its pumps and what is asked of
 //! its actuators. An accumulator is stepped with [`step_accumulator`], which takes the
 //! flow the host gives it and returns the flow it actually took; with a pump and a
-//! pressure switch of the host's making it is a supply for brakes.
+//! pressure switch of the host's making it is a supply for brakes. Its users read
+//! [`accumulator_pressure_pa`], the pressure on its oil side, which is gone when the
+//! oil is; [`accumulator_gas_pressure_pa`] is the pressure of the gas, which stays.
 //!
 //! Volumes are in m³, flows in m³/s and pressures in Pa. The fluid has no
 //! compressibility and no temperature.
@@ -17,8 +19,8 @@ mod open_centre;
 mod tests;
 
 pub use accumulator::{
-    AccumulatorSpec, AccumulatorState, accumulator_pressure_pa, polytropic_pressure_pa,
-    step_accumulator,
+    AccumulatorSpec, AccumulatorState, accumulator_gas_pressure_pa, accumulator_pressure_pa,
+    polytropic_pressure_pa, step_accumulator,
 };
 pub use open_centre::{
     ActuatorDemand, ActuatorSpec, ActuatorState, HydraulicPumpSpec, OpenCentreInput,

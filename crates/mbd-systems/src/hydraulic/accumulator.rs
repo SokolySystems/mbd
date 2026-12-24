@@ -55,9 +55,10 @@ impl AccumulatorSpec {
         self.gas_volume_m3 * (1.0 - LEAST_GAS_SHARE)
     }
 
-    /// Oil the accumulator holds when its pressure is `pressure_pa`, m³.
+    /// Oil the accumulator holds when the pressure on its oil side is `pressure_pa`, m³.
     ///
-    /// Nothing at or below the pre-charge, and no more than its capacity.
+    /// Nothing at or below the pre-charge, where the gas keeps the oil out, and no more
+    /// than its capacity.
     pub fn oil_at_pressure_m3(&self, pressure_pa: f64) -> f64 {
         if pressure_pa > self.precharge_pa {
             let gas_share = libm::pow(self.precharge_pa / pressure_pa, 1.0 / self.polytropic);
@@ -75,13 +76,34 @@ pub struct AccumulatorState {
     pub oil_m3: f64,
 }
 
-/// Pressure of an accumulator from the oil it stores, Pa.
+/// Pressure on the oil side of an accumulator, Pa: what it supplies to its users.
+///
+/// While the accumulator stores oil, the oil is at the pressure of the gas,
+/// [`accumulator_gas_pressure_pa`], which is above the pre-charge. With no oil left the
+/// gas rests on its stop and bears on nothing: the oil side is at 0.0 and nothing can
+/// be drawn, whatever the pre-charge. So pressure and oil agree at every fill: there
+/// is pressure where there is oil to draw, and
+/// [`AccumulatorSpec::oil_at_pressure_m3`] gives the oil back from the pressure.
+///
+/// Oil outside what the accumulator can hold is read as the nearest it can hold, and a
+/// specification that [`AccumulatorSpec::validate`] refuses gives 0.0.
+pub fn accumulator_pressure_pa(spec: &AccumulatorSpec, state: &AccumulatorState) -> f64 {
+    if state.oil_m3 > 0.0 {
+        accumulator_gas_pressure_pa(spec, state)
+    } else {
+        0.0
+    }
+}
+
+/// Pressure of the gas of an accumulator from the oil it stores, Pa.
 ///
 /// The oil takes its volume from the gas, which follows [`polytropic_pressure_pa`] from
-/// the pre-charge. With no oil the pressure is the pre-charge. Oil outside what the
-/// accumulator can hold is read as the nearest it can hold, and a specification that
+/// the pre-charge. With no oil the gas is at its pre-charge. This is the pressure oil
+/// has to be pumped against to enter, and what a gauge on the gas side shows; the oil
+/// side shows [`accumulator_pressure_pa`]. Oil outside what the accumulator can hold is
+/// read as the nearest it can hold, and a specification that
 /// [`AccumulatorSpec::validate`] refuses gives 0.0.
-pub fn accumulator_pressure_pa(spec: &AccumulatorSpec, state: &AccumulatorState) -> f64 {
+pub fn accumulator_gas_pressure_pa(spec: &AccumulatorSpec, state: &AccumulatorState) -> f64 {
     if spec.validate().is_err() {
         return 0.0;
     }
@@ -106,7 +128,11 @@ pub fn accumulator_pressure_pa(spec: &AccumulatorSpec, state: &AccumulatorState)
 /// `flow_in_m3_s` is positive into the accumulator and negative out of it. The
 /// accumulator takes no oil beyond [`AccumulatorSpec::oil_capacity_m3`] and gives no
 /// more than it holds. Returns the flow it actually took over the step, m³/s, with the
-/// same sign.
+/// same sign: less than was asked when it became full or ran empty in the step.
+///
+/// An accumulator that has run empty gives nothing more, and
+/// [`accumulator_pressure_pa`] is zero from then until oil is pumped in again. A user
+/// that draws from it sees its supply fail in the flow it is given and in the pressure.
 pub fn step_accumulator(
     spec: &AccumulatorSpec,
     state: &mut AccumulatorState,
