@@ -11,6 +11,9 @@ use crate::fluid::{
     TankGeometry, TankId, TankSpec, TankState, step_feed,
 };
 
+mod books;
+mod division;
+
 const TANK_A: TankId = TankId(1);
 const TANK_B: TankId = TankId(2);
 const TANK_C: TankId = TankId(3);
@@ -123,7 +126,7 @@ fn feed_with(
         crossfeed_open: &[crossfeed_open],
         dt_s: DT_S,
     };
-    step_feed(spec, net, &input)
+    books::step_checked(spec, net, &input)
 }
 
 /// One step of `system` with no motive flow.
@@ -305,7 +308,7 @@ fn crossfeeds_in_a_chain_join_all_their_lines() {
         crossfeed_open: &[true, true],
         dt_s: DT_S,
     };
-    let out = step_feed(&spec, &mut net, &input).unwrap();
+    let out = books::step_checked(&spec, &mut net, &input).unwrap();
 
     // Tank C alone gives the 1 kg/s: its pump adds 200 kPa * (1 - (1 / 2)²) = 150 kPa.
     assert_eq!(mass(&net, TANK_A), 400.0);

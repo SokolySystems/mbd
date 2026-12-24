@@ -7,6 +7,7 @@
 
 mod division;
 mod pumps;
+mod sharing;
 
 use alloc::vec::Vec;
 
@@ -145,8 +146,9 @@ pub struct FeedInput<'a> {
 /// 2. Its tanks that can feed (usable fuel over a covered outlet when the step begins)
 ///    are ranked by their pressure at no flow, which is the tank pressure plus the best
 ///    pump head there. The highest is asked for everything. Tanks at exactly the same
-///    pressure share equally, in the order of their lines. What a tank cannot give is
-///    asked of those after it.
+///    pressure share equally, and what one of them does not hold comes in equal shares
+///    from the others at that pressure. What they do not hold together is asked of the
+///    tanks at the next pressure.
 /// 3. Every line of the group receives the same share of its demand: all of it while
 ///    the tanks give all that was asked.
 ///

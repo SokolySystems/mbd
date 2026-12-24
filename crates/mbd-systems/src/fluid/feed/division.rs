@@ -3,6 +3,7 @@
 
 use alloc::vec::Vec;
 
+use super::sharing::share_equally;
 use super::{FeedInput, FeedLineOutput, FeedSystemSpec};
 use crate::error::{SystemsError, check_finite, check_non_negative};
 use crate::fluid::{FluidNetwork, TankId};
@@ -43,8 +44,6 @@ struct Offer {
     /// Index of the tank among the sources.
     source: usize,
     static_pa: f64,
-    /// Tanks at the same pressure that have not been asked yet, this one included.
-    sharers: f64,
 }
 
 /// Feeds every line of a validated arrangement for one step; outputs in line order.
@@ -175,21 +174,50 @@ fn join_groups(
     Ok(())
 }
 
-/// Puts the offers in the order they are asked: highest pressure first, tanks at the
-/// same pressure in the order of their lines, each knowing how many share with it.
-fn rank_offers(offers: &mut [Offer]) {
-    offers.sort_by(|a, b| b.static_pa.total_cmp(&a.static_pa));
-    let mut level_pa: Option<f64> = None;
-    let mut sharers = 0.0;
-    for offer in offers.iter_mut().rev() {
-        if level_pa == Some(offer.static_pa) {
-            sharers += 1.0;
-        } else {
-            sharers = 1.0;
-            level_pa = Some(offer.static_pa);
-        }
-        offer.sharers = sharers;
+/// Takes up to `wanted_kg` from tanks that stand at one pressure: in equal shares, and
+/// what one of them does not hold comes in equal shares from the others. Returns what
+/// is then still missing, kg.
+fn draw_level(
+    level: &[Offer],
+    wanted_kg: f64,
+    sources: &mut [Source],
+    network: &mut FluidNetwork,
+) -> Result<f64, SystemsError> {
+    let mut held_kg = Vec::with_capacity(level.len());
+    for offer in level {
+        let tank = sources.get(offer.source).map(|source| source.tank);
+        held_kg.push(match tank {
+            Some(tank) => network.usable_propellant_kg(tank)?,
+            None => 0.0,
+        });
     }
+    let (shares_kg, last) = share_equally(&held_kg, wanted_kg);
+    let mut left_kg = wanted_kg;
+    for (place, (offer, &share_kg)) in level.iter().zip(&shares_kg).enumerate() {
+        if Some(place) != last {
+            left_kg -= draw_tank(offer, share_kg, sources, network)?;
+        }
+    }
+    // The tank with the most fuel is asked last, for all that is still missing.
+    if let Some(offer) = last.and_then(|place| level.get(place)) {
+        left_kg -= draw_tank(offer, left_kg.max(0.0), sources, network)?;
+    }
+    Ok(left_kg)
+}
+
+/// Takes up to `wanted_kg` from the tank of `offer`; returns what it gave, kg.
+fn draw_tank(
+    offer: &Offer,
+    wanted_kg: f64,
+    sources: &mut [Source],
+    network: &mut FluidNetwork,
+) -> Result<f64, SystemsError> {
+    let Some(source) = sources.get_mut(offer.source) else {
+        return Ok(0.0);
+    };
+    let got_kg = network.withdraw_propellant(source.tank, wanted_kg)?;
+    source.drawn_kg += got_kg;
+    Ok(got_kg)
 }
 
 /// Takes from the tanks what the lines of the group led by line `leader` ask in `dt_s`.
@@ -213,7 +241,6 @@ fn draw_group(
             offers.push(Offer {
                 source: branch.source,
                 static_pa: source.static_pa,
-                sharers: 1.0,
             });
         }
     }
@@ -221,15 +248,14 @@ fn draw_group(
     if wanted_kg <= 0.0 {
         return Ok(());
     }
-    rank_offers(&mut offers);
+    // Highest pressure first; what its tanks do not hold is asked of the next pressure.
+    offers.sort_by(|a, b| b.static_pa.total_cmp(&a.static_pa));
     let mut left_kg = wanted_kg;
-    for offer in &offers {
-        let Some(source) = sources.get_mut(offer.source) else {
-            continue;
-        };
-        let got_kg = network.withdraw_propellant(source.tank, left_kg / offer.sharers)?;
-        source.drawn_kg += got_kg;
-        left_kg -= got_kg;
+    for level in offers.chunk_by(|a, b| a.static_pa == b.static_pa) {
+        if left_kg <= 0.0 {
+            break;
+        }
+        left_kg = draw_level(level, left_kg, sources, network)?;
     }
     let fraction = if left_kg <= 0.0 {
         1.0
