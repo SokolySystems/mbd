@@ -18,7 +18,7 @@
 //! short or not. What crosses the outer boundary of the set is in the list of flows.
 //!
 //! The gas is an ideal gas with constant specific heats. Its kind is given by an
-//! [`AmbientGas`]: the composition of that description gives the gas
+//! [`mbd_core::AmbientGas`]: the composition of that description gives the gas
 //! constant and the ratio of specific heats, the latter at the temperature the description
 //! itself has, so describe the gas near the temperature the system works at. The pressure
 //! and density of the description are not read.
