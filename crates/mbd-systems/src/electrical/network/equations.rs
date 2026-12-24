@@ -4,6 +4,7 @@ use super::LoadLaw;
 use super::circuit::Circuit;
 use super::device::SourceMode;
 use super::linear::{Eliminated, NodalSystem};
+use super::solve::may_be_left;
 use super::volts::{Volts, add, entry};
 use crate::error::SystemsError;
 
@@ -37,6 +38,31 @@ impl Circuit {
     /// its present state, A: what leaves it less what comes. A figure within the
     /// rounding of the currents it is made of is nothing.
     pub(super) fn missing_a(&self, volts: &Volts) -> Vec<f64> {
+        let (mut missing_a, size_a) = self.sums_a(volts);
+        for (missing, size) in missing_a.iter_mut().zip(&size_a) {
+            if missing.abs() <= ROUNDING * size {
+                *missing = 0.0;
+            }
+        }
+        missing_a
+    }
+
+    /// Whether the currents at `volts` with every element in its present state add up
+    /// at each bus bar as closely as those of a result have to.
+    ///
+    /// The states need not agree with the voltages: this tells that nothing more can
+    /// be found with them, and only then can it be judged which of them are wrong.
+    pub(super) fn is_met(&self, volts: &Volts) -> bool {
+        let (missing_a, size_a) = self.sums_a(volts);
+        missing_a
+            .iter()
+            .zip(&size_a)
+            .all(|(&missing, &size)| may_be_left(missing, size))
+    }
+
+    /// Current missing at each bus bar at the voltages `volts` with every element in
+    /// its present state, and the size of all the currents it is made of, A.
+    fn sums_a(&self, volts: &Volts) -> (Vec<f64>, Vec<f64>) {
         let mut missing_a = alloc::vec![0.0; self.nodes];
         let mut size_a = alloc::vec![0.0; self.nodes];
         let mut leaves = |node: usize, current: f64| {
@@ -54,12 +80,7 @@ impl Circuit {
         for sink in &self.sinks {
             leaves(sink.node, sink.current_a(volts));
         }
-        for (missing, size) in missing_a.iter_mut().zip(&size_a) {
-            if missing.abs() <= ROUNDING * size {
-                *missing = 0.0;
-            }
-        }
-        missing_a
+        (missing_a, size_a)
     }
 
     /// The conductances of the present states: ties that pass, resistances and

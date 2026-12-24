@@ -12,7 +12,8 @@ use crate::error::SystemsError;
 const SETTLED: f64 = 4.0 * f64::EPSILON;
 
 /// Share of a voltage under which steps that have stopped getting smaller are taken
-/// as rounding. The result is checked against Kirchhoff's law before it is given.
+/// as rounding, once the currents add up. Where they do not, the voltages are on
+/// their way past the least that a load can hold at, and the steps grow again.
 const STALLED: f64 = 1.0e-6;
 
 /// Share of a step inside which limits reached after the first count as reached
@@ -169,7 +170,8 @@ impl Circuit {
                 continue;
             }
             let size = step_size(&heading.step, volts);
-            if size <= SETTLED || (size >= course.last && size <= STALLED) {
+            let is_stalled = size >= course.last && size <= STALLED;
+            if size <= SETTLED || (is_stalled && self.is_met(volts)) {
                 let wrong = self.disagreeing(volts, course.band);
                 if wrong.is_empty() && !self.release_unfed(volts) {
                     return Ok(Descent::Settled);

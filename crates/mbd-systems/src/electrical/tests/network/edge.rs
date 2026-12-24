@@ -80,3 +80,34 @@ fn equal_loads_at_the_edge_at_once_hold_or_shed_some() {
         }
     }
 }
+
+/// `watt` behind a feeder of 0.1 ohm on 28 V behind `source_ohm`.
+fn behind_a_feeder(source_ohm: f64, watt: f64) -> Result<NetworkSolution, SystemsError> {
+    let mut net = network(&[1], &[feeder(1, 1, 0.0), feeder(2, 1, 0.1)]);
+    let loads = [consumer(1, 2, power(watt))];
+    net.solve(&[source(1, 28.0, source_ohm)], &loads)
+}
+
+#[test]
+fn one_load_behind_its_feeder_at_the_edge_holds_or_is_shed() {
+    // Through both resistances R a source of V carries V^2 / 4R at the most. The stiffer
+    // the source, the less the voltage of the bus bar shows how near that is.
+    for source_ohm in [0.01, 0.005, 0.002, 0.001, 0.0005, 0.0002, 0.0001] {
+        let most_w = 28.0 * 28.0 / 4.0 / (source_ohm + 0.1);
+        for step in 1..=1000 {
+            let share = 2e-10 * f64::from(step);
+            for (watt, holds) in [
+                (most_w * (1.0 - share), true),
+                (most_w * (1.0 + share), false),
+            ] {
+                let solution = behind_a_feeder(source_ohm, watt)
+                    .unwrap_or_else(|error| panic!("{source_ohm} ohm, {watt} W: {error}"));
+                let taken_w = solution.load_power_w[0];
+                assert_eq!(taken_w > 0.0, holds, "{source_ohm} ohm, {watt} W");
+                if !holds {
+                    assert_eq!(volt(&solution, 1), 28.0);
+                }
+            }
+        }
+    }
+}

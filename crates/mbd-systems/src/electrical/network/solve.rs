@@ -197,8 +197,7 @@ impl Circuit {
     }
 
     /// Refuses voltages at which the currents of the elements leave more over at a
-    /// bus bar than [`KIRCHHOFF_SHARE`] of what meets there and
-    /// [`KIRCHHOFF_FLOOR_A`].
+    /// bus bar than [`may_be_left`] allows.
     fn check_kirchhoff(
         &self,
         network: &ElectricalNetwork,
@@ -224,7 +223,7 @@ impl Circuit {
             add(&mut size_a, sink.node, current.abs());
         }
         for (node, (&left, &size)) in left_a.iter().zip(&size_a).enumerate() {
-            if left.abs() > KIRCHHOFF_SHARE * size + KIRCHHOFF_FLOOR_A {
+            if !may_be_left(left, size) {
                 let bus = network.buses.get(node).map_or(0, |id| id.0);
                 return Err(refused(alloc::format!(
                     "{left} A are left over at bus {bus}"
@@ -233,6 +232,12 @@ impl Circuit {
         }
         Ok(())
     }
+}
+
+/// Whether the current `left_a` may be left over at a bus bar where currents of the size
+/// `size_a` meet: no more than [`KIRCHHOFF_SHARE`] of them and [`KIRCHHOFF_FLOOR_A`].
+pub(super) fn may_be_left(left_a: f64, size_a: f64) -> bool {
+    left_a.abs() <= KIRCHHOFF_SHARE * size_a + KIRCHHOFF_FLOOR_A
 }
 
 /// The error for a solve whose result cannot be.
