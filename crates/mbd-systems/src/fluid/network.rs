@@ -318,6 +318,7 @@ impl FluidNetwork {
         let headroom = (spec.capacity_mass_kg - state.mass_kg).max(0.0);
         let accepted = added_kg.min(headroom);
         state.mass_kg += accepted;
+        state.feed_again_if_refilled(spec);
         Ok(accepted)
     }
 
@@ -361,7 +362,8 @@ impl FluidNetwork {
             self.execute_transfers(dt_s, tree, &power_rail, &mut output)?;
         }
 
-        for (spec, state) in &self.tanks {
+        for (spec, state) in &mut self.tanks {
+            state.feed_again_if_refilled(spec);
             output
                 .mass_contributions
                 .push(spec.mass_contribution(state)?);

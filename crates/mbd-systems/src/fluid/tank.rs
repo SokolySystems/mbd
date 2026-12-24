@@ -240,6 +240,26 @@ pub struct TankState {
 }
 
 impl TankState {
+    /// Lets a [`FeedAvailability::Depleted`] tank feed again once fluid that came in stands
+    /// above its unusable mass.
+    ///
+    /// [`step_tank`] decides about depletion before transfers and deposits arrive. A header
+    /// or bladder tank has fluid at its outlet as soon as it holds any, so what came in can be
+    /// drawn from the next withdrawal on. A capillary or settled tank waits for the next
+    /// [`step_tank`], which knows the acceleration and counts the settling time.
+    pub(super) fn feed_again_if_refilled(&mut self, spec: &TankSpec) {
+        let fed_at_once = matches!(
+            spec.feed_regime,
+            FeedRegime::BladderOrDiaphragm | FeedRegime::HeaderTank
+        );
+        if fed_at_once
+            && self.availability == FeedAvailability::Depleted
+            && self.mass_kg > spec.minimum_unusable_kg
+        {
+            self.availability = FeedAvailability::Available;
+        }
+    }
+
     /// Builds a nominal tank state at `mass_kg`, `pressure_pa`, and `temperature_k`.
     pub fn nominal(mass_kg: f64, pressure_pa: f64, temperature_k: f64) -> Self {
         Self {

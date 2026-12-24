@@ -1,6 +1,7 @@
 use glam::{DMat3, DVec3};
 use mbd_core::{
-    ComponentId, ComponentSpec, ComponentState, ComponentTree, JointSpec, Placement, PowerRailState,
+    ComponentId, ComponentSpec, ComponentState, ComponentTree, FaultState, JointSpec, Placement,
+    PowerRailState,
 };
 
 use super::{
@@ -328,4 +329,124 @@ fn fluid_network_remap_subset_and_merge_preserve_mass_and_avoid_id_collisions() 
     assert_eq!(other_map.len(), 1);
     assert_ne!(other_map.first().map(|p| p.1), Some(TankId(10)));
     assert!((merged.total_fluid_mass_kg() - net.total_fluid_mass_kg()).abs() < 1e-12);
+}
+
+/// Two tanks for 11 kg of which 1 kg is not usable, `REFILLED` with no more than that, and a
+/// line that brings it 0.25 kg/s from `SOURCE`, which is full. `regime` is that of `REFILLED`;
+/// `SOURCE` can always feed.
+fn setup_refill_network(root: ComponentId, regime: FeedRegime) -> FluidNetwork {
+    let tank = |id, feed_regime| TankSpec {
+        id,
+        component: root,
+        center_local_m: DVec3::ZERO,
+        geometry: TankGeometry::Sphere { radius_m: 0.5 },
+        species: FluidSpecies::JetA1,
+        fluid_density_kg_m3: 1000.0,
+        capacity_mass_kg: 11.0,
+        minimum_unusable_kg: 1.0,
+        feed_regime,
+        slosh: None,
+        passive_heat_leak_w: 0.0,
+    };
+    let mut network = FluidNetwork::new();
+    for (id, regime, mass_kg) in [
+        (REFILLED, regime, 1.0),
+        (SOURCE, FeedRegime::HeaderTank, 11.0),
+    ] {
+        let state = TankState::nominal(mass_kg, 100_000.0, 288.15);
+        network.add_tank(tank(id, regime), state).unwrap();
+    }
+    let line = TransferLineSpec {
+        id: 1,
+        from_tank: SOURCE,
+        to_tank: REFILLED,
+        max_flow_rate_kg_s: 1.0,
+        power_w_per_kg_s: 0.0,
+        bidirectional: false,
+        requires_attachment: false,
+        priority: 0,
+    };
+    let state = TransferLineState {
+        commanded_rate_kg_s: 0.25,
+        ..TransferLineState::default()
+    };
+    network.add_transfer_line(line, state).unwrap();
+    network
+}
+
+const REFILLED: TankId = TankId(1);
+const SOURCE: TankId = TankId(2);
+
+fn step_refill_network(network: &mut FluidNetwork, tree: &ComponentTree) {
+    let gravity = |_| DVec3::new(0.0, 0.0, 9.806_65);
+    network
+        .step(
+            0.5,
+            tree,
+            gravity,
+            |_| None,
+            |_| PowerRailState::nominal(28.0),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_depleted_tank_feeds_what_a_transfer_brought_in_the_same_step() {
+    let (tree, root, _) = make_two_node_tree();
+    for regime in [FeedRegime::HeaderTank, FeedRegime::BladderOrDiaphragm] {
+        let mut network = setup_refill_network(root, regime);
+        // 0.25 kg/s for 0.5 s is 0.125 kg a step. All of it is drawn after every step, so the
+        // tank is depleted again when the next one begins: no step may go without.
+        for _ in 0..8 {
+            step_refill_network(&mut network, &tree);
+            let drawn = network.withdraw_propellant(REFILLED, 1.0).unwrap();
+            assert!((drawn - 0.125).abs() < 1e-12, "{drawn} kg of {regime:?}");
+            let state = network.tank_state(REFILLED).unwrap();
+            assert_eq!(state.availability, FeedAvailability::Depleted);
+        }
+        assert!((network.total_fluid_mass_kg() - 11.0).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn a_depleted_tank_feeds_what_was_deposited_above_its_unusable_mass() {
+    let (tree, root, _) = make_two_node_tree();
+    let mut network = setup_refill_network(root, FeedRegime::HeaderTank);
+    network.set_line_command(1, 0.0).unwrap();
+    // Half a kilogram is missing to the unusable mass.
+    network.tank_state_mut(REFILLED).unwrap().mass_kg = 0.5;
+    step_refill_network(&mut network, &tree);
+    for (added_kg, usable_kg) in [(0.5, 0.0), (0.25, 0.25), (0.25, 0.5)] {
+        network.deposit_fluid(REFILLED, added_kg).unwrap();
+        let usable = network.usable_propellant_kg(REFILLED).unwrap();
+        assert!((usable - usable_kg).abs() < 1e-12, "{usable} kg usable");
+    }
+}
+
+#[test]
+fn a_refilled_tank_that_has_to_settle_keeps_its_settling_time() {
+    let (tree, root, _) = make_two_node_tree();
+    let regime = FeedRegime::Settled {
+        pickup_axis_local: DVec3::NEG_Z,
+        min_settling_accel_m_s2: 0.5,
+        settle_time_s: 1.0,
+    };
+    let mut network = setup_refill_network(root, regime);
+    // The first step finds the tank depleted and brings fluid; the next two make the second
+    // it has to settle for. By then three transfers have come: 0.375 kg.
+    for usable_kg in [0.0, 0.0, 0.375] {
+        step_refill_network(&mut network, &tree);
+        let usable = network.usable_propellant_kg(REFILLED).unwrap();
+        assert!((usable - usable_kg).abs() < 1e-12, "{usable} kg usable");
+    }
+}
+
+#[test]
+fn a_faulted_tank_does_not_feed_because_it_is_refilled() {
+    let (tree, root, _) = make_two_node_tree();
+    let mut network = setup_refill_network(root, FeedRegime::HeaderTank);
+    network.tank_state_mut(REFILLED).unwrap().fault = FaultState::StuckOff;
+    step_refill_network(&mut network, &tree);
+    network.deposit_fluid(REFILLED, 1.0).unwrap();
+    assert!(network.usable_propellant_kg(REFILLED).unwrap().abs() < 1e-12);
 }
