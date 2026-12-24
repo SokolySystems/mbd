@@ -230,6 +230,42 @@ fn tank_that_runs_dry_within_the_step_does_not_set_the_pressure() {
     }
     assert_eq!(mass(&net, TANK_A), 0.0);
     assert!(close(mass(&net, TANK_B), 399.51));
+
+    // Empty, A stands idle behind the 300 kPa of its pump, and B's 100 kPa still set
+    // the pressure.
+    let asks = [ask(1, 0.5), ask(2, 0.5)];
+    let out = feed(&mut net, &asks, [LIVE_V, DEAD_V], true).unwrap();
+    assert_eq!(out[0].pressure_pa, 80_000.0);
+    assert_eq!(out[1].pressure_pa, 80_000.0);
+    assert_eq!(mass(&net, TANK_A), 0.0);
+}
+
+#[test]
+fn motive_flow_of_a_jet_pump_is_not_moved_by_the_feed() {
+    // The crossfeed is open and the pump in tank A holds the junction at 287.5 kPa.
+    // The jet pump in tank B passes 0.05 kg/s and adds 20 kPa to B's 100 kPa, so B
+    // gives nothing: the engine that works that jet pump is fed from A.
+    let mut net = network(&[(TANK_A, 400.0), (TANK_B, 400.0)]);
+    let asks = [ask(1, 0.25), ask(2, 0.25)];
+    let motive_kg_s = [0.0, 0.05];
+    let out = feed_with(
+        &system(),
+        &mut net,
+        &asks,
+        [LIVE_V, DEAD_V],
+        motive_kg_s,
+        true,
+    );
+    let out = out.unwrap();
+    assert!(
+        close(out[1].pressure_pa, 282_500.0),
+        "{} Pa",
+        out[1].pressure_pa
+    );
+    // A loses what the engines burn and no more, and B gains nothing: moving the motive
+    // fuel that came out of A and ends in B is left to the caller.
+    assert!(close(mass(&net, TANK_A), 399.75));
+    assert_eq!(mass(&net, TANK_B), 400.0);
 }
 
 #[test]

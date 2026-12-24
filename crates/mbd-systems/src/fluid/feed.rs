@@ -130,7 +130,8 @@ pub struct FeedInput<'a> {
     /// the voltage of its bus, or zero while its switch is open.
     pub boost_bus_v: &'a [f64],
     /// Motive flow through each jet pump, kg/s, in the order of
-    /// [`FeedSystemSpec::jet_pumps`].
+    /// [`FeedSystemSpec::jet_pumps`]. The feed takes the pump's pressure from it and
+    /// moves none of it: see [`JetPumpSpec`].
     pub jet_motive_kg_s: &'a [f64],
     /// Whether each crossfeed valve is open, in the order of
     /// [`FeedSystemSpec::crossfeeds`].
@@ -170,7 +171,9 @@ pub struct FeedInput<'a> {
 /// it asks.
 ///
 /// Fuel leaves the tanks through [`FluidNetwork::withdraw_propellant`] alone, and the
-/// lines deliver what the tanks gave. Every junction settles before any tank is touched.
+/// lines deliver what the tanks gave. No fuel enters a tank: the motive flow of a jet
+/// pump is not moved, see [`JetPumpSpec`]. Every junction settles before any tank is
+/// touched.
 ///
 /// A line's pressure at the engine is the pressure of its junction less
 /// `loss_pa_per_kg_s2` times the square of the flow it delivers, and never below zero.

@@ -72,8 +72,14 @@ impl BoostPumpSpec {
 /// A pump with no moving part, standing in a tank and worked by fuel that the engine
 /// sends back to that tank.
 ///
-/// It adds `motive_gain` times the motive flow, up to `shutoff_pa`. The motive flow
-/// returns to the tank it came from, so it moves no mass.
+/// It adds `motive_gain` times the motive flow, up to `shutoff_pa`.
+///
+/// The feed moves no motive fuel: it takes that fuel to come out of the tank it
+/// returns to. That holds while the engine that sends it back is fed from this tank
+/// alone. While an open crossfeed lets another tank feed that engine, the motive fuel
+/// leaves that other tank and ends in this one, and the feed does not show it. The
+/// caller then has to move that much fuel between the two tanks, for instance with a
+/// transfer line of the network.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JetPumpSpec {
     /// Tank the pump stands in.
