@@ -9,6 +9,8 @@ use crate::electrical::{
 };
 use crate::error::SystemsError;
 
+mod charge;
+
 const WARM_K: f64 = BATTERY_REFERENCE_TEMPERATURE_K;
 
 fn table(points: &[(f64, f64)]) -> PiecewiseLinear {
@@ -57,7 +59,8 @@ fn terminal_follows_the_tables() {
     assert_close(terminal.open_circuit_v, 26.0, 1e-12);
     assert_close(terminal.resistance_ohm, 0.02, 1e-12);
     assert_eq!(terminal.limit_a, SourceTerminal::NO_LIMIT_A);
-    assert!(terminal.accepts_current);
+    // Full, it has no room for charge and takes no current.
+    assert!(!terminal.accepts_current);
     // Three quarters full: half way from 24 V to 26 V, and three quarters of the way
     // from 0.05 ohm down to 0.02 ohm.
     let part = holding(30.0);
@@ -65,6 +68,8 @@ fn terminal_follows_the_tables() {
     let terminal = battery_terminal(&spec, &part, BranchId(3)).unwrap();
     assert_close(terminal.open_circuit_v, 25.0, 1e-12);
     assert_close(terminal.resistance_ohm, 0.0275, 1e-12);
+    assert_eq!(terminal.limit_a, SourceTerminal::NO_LIMIT_A);
+    assert!(terminal.accepts_current);
 }
 
 #[test]
@@ -117,7 +122,9 @@ fn charging_stores_only_its_efficiency() {
     let output = step_battery_circuit(&spec, &mut state, -40.0, WARM_K, 0.0, 1800.0).unwrap();
     // Half full it is 24 V behind 0.035 ohm: on charge the posts stand above it.
     assert_close(output.terminal_v, 24.0 + 40.0 * 0.035, 1e-12);
-    assert_close(output.heat_w, 1600.0 * 0.035, 1e-12);
+    // The resistance loses 40 A squared in 0.035 ohm, and the tenth of the current
+    // that is not stored, 4 A at 24 V, is heat too.
+    assert_close(output.heat_w, 1600.0 * 0.035 + 24.0 * 4.0, 1e-12);
     // 20 A·h went in at the posts and nine tenths of it stayed.
     assert_close(state.charge_ah, 38.0, 1e-12);
 }
@@ -252,6 +259,7 @@ fn shorted_battery_burns_its_own_charge() {
     assert!(terminal.accepts_current);
     // Inside, 26 V drive 1300 A through 0.02 ohm: 33.8 kW, and 1.3 A·h in 3.6 s.
     let output = step_battery_circuit(&spec, &mut state, 0.0, WARM_K, 0.0, 3.6).unwrap();
+    // With no current through its posts they stand at the reference.
     assert_eq!(output.terminal_v, 0.0);
     assert_close(output.heat_w, 33_800.0, 1e-12);
     assert_close(state.charge_ah, 38.7, 1e-12);
