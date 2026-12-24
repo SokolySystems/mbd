@@ -41,7 +41,9 @@
 //! goes with the square of the step: the step that keeps it at a pressure `δ` is
 //! `dt √(δ / hunt)`. How little gas moves in a step is no measure of it. Twenty litres
 //! at 300 kPa and 450 K behind an orifice of 5 cm² with a discharge of 0.8, stepped at
-//! 1/60 s, move 2 % of their gas in a step and hunt by 4.2 kPa.
+//! 1/60 s, move 2 % of their gas in a step and hunt by 4.2 kPa. Openings between the
+//! same two sides hunt as one with the sum of their `C_d A`: two such orifices hunt four
+//! times as far as one.
 //!
 //! A volume that passes a flow comes to rest where what enters it is what leaves it,
 //! if the step is short enough. A flow `ṁ` of gas at the temperature `T` raises the
@@ -60,6 +62,16 @@
 //! the departure dies away when `S < 2`, without passing the rest when `S <= 1`, and
 //! grows when `S > 2`: the volume then hunts although it has a flow to pass.
 //!
+//! A regulator is such a flow of the volume it feeds while it is in its band or held
+//! back by its supply. Its `|∂ṁ / ∂p|` is `full_flow / band` and its `T` is that of the
+//! gas it passes, `T_u` of the supply side, so it adds
+//!
+//! ```text
+//! dt γ R T_u full_flow / (V band)
+//! ```
+//!
+//! to `S`: the band of [`RegulatorSpec::band_pa`] is the one that makes this term 1.
+//!
 //! Where the far sides are volumes that move as well, the departures work on each
 //! other and `S < 2` for each is not enough. A flow through an orifice with a small
 //! difference across it depends on that difference alone, so it answers the pressure
@@ -71,6 +83,12 @@
 //! is above the greatest sum of the sizes of a row, which is at most twice the
 //! greatest `S / dt`. So `S < 1` for every volume is enough. No more can be promised:
 //! two equal volumes joined by one orifice hunt as soon as `S` is above 1.
+//!
+//! A regulator that draws on a volume of the set answers both sides alike, as an orifice
+//! does, while its supply holds it back. In its band it answers the fed side only. The
+//! rule of `S < 1` still holds when the regulator is the only connection between what
+//! lies on its two sides. Where the set has another way between them, this account
+//! promises nothing.
 //!
 //! This is the account to first order: small departures, and the temperatures of the
 //! gas taken as they are.

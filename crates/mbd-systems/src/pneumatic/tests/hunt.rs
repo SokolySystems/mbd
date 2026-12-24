@@ -313,3 +313,17 @@ fn the_hunt_figure_follows_its_law_and_refuses_what_is_outside_it() {
         "orifice.hunt_pa",
     );
 }
+
+#[test]
+fn two_openings_between_the_same_sides_hunt_as_one_of_their_summed_area() {
+    // A second valve like the first, to a side held at the pressure of the source: the
+    // duct hunts four times as far as with one.
+    let dt_s = 1.0 / 240.0;
+    let hunt_pa = 4.0 * valve_hunt_pa(dt_s);
+    let mut duct = Duct::at(2.9e5);
+    duct.drain = Some((VALVE, SOURCE_PA));
+    let seen = duct.run(dt_s, 7200);
+    let allowed = 2.0 * hunt_pa / SOURCE_PA;
+    assert!(close(SOURCE_PA - seen.pressure_pa.0, hunt_pa, allowed));
+    assert!(close(seen.pressure_pa.1 - SOURCE_PA, hunt_pa, allowed));
+}

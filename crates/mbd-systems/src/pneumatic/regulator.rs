@@ -13,7 +13,9 @@
 //! Against a steady demand `ṁ_d` no greater than the full flow, and with at least one
 //! band of pressure across it, the regulator settles where it passes the demand:
 //! `p_d = p_set − b · ṁ_d / ṁ_full`, inside one band below the set pressure. A demand
-//! above the full flow is not met and the downstream pressure falls.
+//! above the full flow is not met and the downstream pressure falls. A volume stepped
+//! explicitly comes to that rest only with a band that is wide enough for the step: see
+//! [`RegulatorSpec::band_pa`].
 
 use crate::error::{SystemsError, check_non_negative, check_positive};
 
@@ -27,11 +29,14 @@ pub struct RegulatorSpec {
     /// Proportional band, Pa: the fall of the downstream pressure below `set_pa` that
     /// opens it fully, and the pressure across it that it needs to pass its full flow.
     ///
-    /// The band is what keeps a regulator and the volume it feeds from chattering
-    /// between shut and wide open from one step to the next. At full flow the pressure
-    /// of a volume `V` of gas at temperature `T` moves by `dt · γ R T · full_flow / V`
-    /// in a step `dt`; with a band at least that wide the regulator closes on its set
-    /// pressure without overshoot, and below half of it the pair does not settle.
+    /// The band is what keeps a regulator and the volume it feeds from passing the set
+    /// pressure and from chattering between shut and wide open. One step `dt` at full
+    /// flow raises the pressure of a volume `V` by `dt · γ R T_u · full_flow / V`, where
+    /// `T_u` is the temperature of the gas the regulator passes: that of its supply, not
+    /// that of the volume. With a band at least that wide the regulator, as the only
+    /// thing that feeds the volume, never takes it from below the set pressure to above
+    /// it. With less than half of it the pair does not settle while gas is drawn; with
+    /// nothing drawn it can stop above the set pressure and stay there.
     pub band_pa: f64,
 }
 
