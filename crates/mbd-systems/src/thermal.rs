@@ -1,9 +1,15 @@
+mod advection;
 mod network;
 mod tps;
 
 #[cfg(test)]
 mod tests;
 
+pub use advection::{
+    AdvectiveLinkHeat, AdvectiveLinkSpec, HeatExchangerOutput, HeatExchangerSpec, HeatStream,
+    advective_loads, evaluate_advective_link, evaluate_heat_exchanger, mixed_temperature_k,
+    stream_heat_w,
+};
 pub use network::{
     ThermalLinkSpec, ThermalNetwork, ThermalNodeSpec, ThermalNodeState, ThermalStepEnv,
     ThermalStepOutput,

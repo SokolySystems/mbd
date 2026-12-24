@@ -1,3 +1,5 @@
+mod advection;
+
 use glam::{DMat3, DVec3};
 use mbd_core::{
     AmbientGas, ComponentId, ComponentSpec, ComponentState, ComponentTree, GasComposition,
