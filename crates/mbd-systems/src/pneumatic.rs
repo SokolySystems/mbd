@@ -62,6 +62,14 @@
 //! the departure dies away when `S < 2`, without passing the rest when `S <= 1`, and
 //! grows when `S > 2`: the volume then hunts although it has a flow to pass.
 //!
+//! That is so while the volume can give what leaves it at rest. All that leaves in one
+//! step, a draw that `S` does not see included, has to stay within
+//! [`gas_outflow_limit_kg`]. If it does not, every step cuts it short and says so, and
+//! the volume settles at another pressure, above the rest, with its account kept. Small
+//! differences across the outlets leave this far away. A choked outlet does not: what
+//! passes it in one step is `S / γ` of the gas, so the limit, just under `1 / γ`, is met
+//! just under `S = 1`. Behind outlets with a large difference the rule is `S < 1`.
+//!
 //! A regulator is such a flow of the volume it feeds while it is in its band or held
 //! back by its supply. Its `|∂ṁ / ∂p|` is `full_flow / band` and its `T` is that of the
 //! gas it passes, `T_u` of the supply side, so it adds

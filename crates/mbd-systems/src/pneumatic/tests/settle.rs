@@ -322,3 +322,51 @@ fn a_row_of_volumes_that_all_move_settles_with_every_sum_below_one() {
         assert!((place.0 - rest.0).abs() < 0.1, "{place:?} {rest:?}");
     }
 }
+
+#[test]
+fn behind_a_choked_outlet_the_rest_is_lost_as_soon_as_a_step_asks_for_more_than_the_limit() {
+    // One litre is fed 0.1 kg/s at 450 K and empties through a choked opening to a side
+    // held at 50 kPa. The opening is the one that passes the feed at 300 kPa, which is
+    // the rest: 1.75 cm². The flow goes as the pressure, so
+    // S = dt γ R T ṁ / (V p) = dt · 1.4 · 287 · 450 · 0.1 / (0.001 · 3e5) = dt / 16.6 ms.
+    const FEED_KG_S: f64 = 0.1;
+    const REST_PA: f64 = 3.0e5;
+    const HELD_PA: f64 = 5.0e4;
+    let litre = GasVolumeSpec { volume_m3: 1.0e-3 };
+    let gas = air();
+    let (r, gamma) = (gas.specific_gas_constant_j_kg_k(), gas.adiabatic_index());
+    let square_metre = OrificeSpec {
+        area_m2: 1.0,
+        discharge: 1.0,
+    };
+    let flow = |orifice: &OrificeSpec, state: &GasVolumeState| {
+        let pa = gas_pressure_pa(&litre, state, r).unwrap();
+        orifice_flow_between_kg_s(orifice, pa, state.temperature_k, HELD_PA, SOURCE_K, &gas)
+            .unwrap()
+    };
+    let at_rest = GasVolumeState::at_pressure(&litre, REST_PA, SOURCE_K, r).unwrap();
+    let outlet = OrificeSpec {
+        area_m2: FEED_KG_S / flow(&square_metre, &at_rest),
+        discharge: 1.0,
+    };
+    assert!(close(outlet.area_m2, 1.75e-4, 2.0e-3));
+
+    // Started 1 % off, after ten seconds: the pressure, and whether the step was cut.
+    let settles = |s: f64| {
+        let dt_s = s * litre.volume_m3 * REST_PA / (gamma * r * SOURCE_K * FEED_KG_S);
+        let mut state = GasVolumeState::at_pressure(&litre, 1.01 * REST_PA, SOURCE_K, r).unwrap();
+        let mut cut = false;
+        for _ in 0..600 {
+            let given = flow(&outlet, &state);
+            let fed = [(FEED_KG_S, SOURCE_K)];
+            cut = balanced_step(&litre, &mut state, &fed, given, 0.0, &gas, dt_s).outflow_limited;
+        }
+        (gas_pressure_pa(&litre, &state, r).unwrap(), cut)
+    };
+    let (kept_pa, cut) = settles(0.98);
+    assert!(close(kept_pa, REST_PA, 1.0e-6) && !cut, "{kept_pa}");
+    // The volume fills until the limit, m / γ, is what enters in a step: at S times the
+    // rest.
+    let (lost_pa, cut) = settles(1.2);
+    assert!(close(lost_pa, 1.2 * REST_PA, 2.0e-3) && cut, "{lost_pa}");
+}
