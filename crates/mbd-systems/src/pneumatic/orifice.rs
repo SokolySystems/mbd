@@ -19,11 +19,12 @@
 //! Near `r = 1` the flow goes as the square root of the pressure difference, so its
 //! slope there has no bound. Two volumes joined by an orifice and stepped explicitly
 //! therefore do not settle on one pressure exactly: they hunt about it by a difference
-//! that falls with the square of the step.
+//! that falls with the square of the step. [`orifice_hunt_pa`] gives that difference
+//! and its derivation.
 
 use mbd_core::AmbientGas;
 
-use super::ideal_gas;
+use super::{GasVolumeSpec, ideal_gas};
 use crate::error::{
     SystemsError, check_finite, check_non_negative, check_positive, check_unit_interval,
 };
@@ -120,6 +121,80 @@ pub fn orifice_flow_between_kg_s(
     } else {
         orifice_flow_kg_s(spec, a_pa, a_k, b_pa, gas)
     }
+}
+
+/// The pressure difference by which the two sides of an orifice hunt about the pressure
+/// they come to, when the volumes are stepped at `dt_s`, Pa.
+///
+/// Near equal pressures the nozzle law goes as the square root of the difference
+/// `Δ = p_a − p_b`: `ṁ = K √Δ` with `K = C_d A √(2 ρ)`, and `ρ = p / (R T)` the density
+/// of the gas that moves. One step moves `dt ṁ` of gas at the temperature `T` from one
+/// volume to the other. By the energy equation of a volume the pressure of the first
+/// falls by `γ R T dt ṁ / V_a` and that of the second rises by `γ R T dt ṁ / V_b`, so
+///
+/// ```text
+/// Δ' = Δ − s √Δ        s = c K dt        c = γ R T (1 / V_a + 1 / V_b)
+/// ```
+///
+/// A difference below `s²` is carried past zero, to `−√Δ (s − √Δ)`. That is never more
+/// than `s² / 4`, it is more than `Δ` was while `Δ` is below `s² / 4`, and at
+/// `Δ = s² / 4` it is `−Δ` itself, where the slope of this map is zero. So the
+/// difference ends swinging between `+s² / 4` and `−s² / 4`, the flow turning round in
+/// every step, unless a step happens to land on zero exactly. That difference is the
+/// figure returned:
+///
+/// ```text
+/// hunt = (c K dt / 2)² = (γ² / 2) p R T (C_d A dt (1 / V_a + 1 / V_b))²
+/// ```
+///
+/// No step is short enough to bring it to nothing, because the slope of `K √Δ` has no
+/// bound at `Δ = 0`. It goes with the square of the step: `n` steps of `dt / n` hunt
+/// `n²` times less, and the step that keeps the hunt at a pressure `δ` is
+/// `dt √(δ / hunt)`. The gas that goes to and fro in each step is the share
+/// `(2 / γ) hunt / p` of the gas of a volume whose other side is held, so a step that
+/// moves a small share of the gas can still hunt by a pressure that matters.
+///
+/// An orifice that carries a steady flow is calmer. With the difference `Δ₀` across it
+/// the slope of the law is `K / (2 √Δ₀)`, and one step takes a small departure of the
+/// difference back by the share `c K dt / (2 √Δ₀) = √(hunt / Δ₀)` of itself. The text
+/// of this module says how these shares add up for a volume, and when it comes to rest.
+///
+/// `pressure_pa` and `temperature_k` are those of the gas at the orifice; of two sides
+/// at different temperatures the hotter gives the larger figure. `volume_b` is `None`
+/// when that side is held at its pressure whatever flows: a supply, the open air. The
+/// figure is the first term for a hunt that is small against the pressure, and is
+/// right to about the share `hunt / p` of itself.
+pub fn orifice_hunt_pa(
+    spec: &OrificeSpec,
+    pressure_pa: f64,
+    temperature_k: f64,
+    volume_a: &GasVolumeSpec,
+    volume_b: Option<&GasVolumeSpec>,
+    gas: &AmbientGas,
+    dt_s: f64,
+) -> Result<f64, SystemsError> {
+    spec.validate()?;
+    check_non_negative("orifice.pressure_pa", pressure_pa)?;
+    check_positive("orifice.temperature_k", temperature_k)?;
+    volume_a.validate()?;
+    let mut per_volume_1_m3 = 1.0 / volume_a.volume_m3;
+    if let Some(volume_b) = volume_b {
+        volume_b.validate()?;
+        per_volume_1_m3 += 1.0 / volume_b.volume_m3;
+    }
+    check_non_negative("orifice.dt_s", dt_s)?;
+    let (gas_constant_j_kg_k, heat_ratio) = ideal_gas(gas)?;
+    let swept_per_volume = spec.discharge * spec.area_m2 * dt_s * per_volume_1_m3;
+    check_finite(
+        "orifice.hunt_pa",
+        0.5 * heat_ratio
+            * heat_ratio
+            * pressure_pa
+            * gas_constant_j_kg_k
+            * temperature_k
+            * swept_per_volume
+            * swept_per_volume,
+    )
 }
 
 /// Flow from `high_pa` down to `low_pa`, kg/s, for `high_pa > low_pa >= 0` and a source

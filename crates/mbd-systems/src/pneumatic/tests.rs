@@ -1,6 +1,8 @@
 mod flow;
+mod hunt;
 mod limits;
 mod network;
+mod settle;
 
 use mbd_core::{AmbientGas, GasComposition, GasSpecies};
 

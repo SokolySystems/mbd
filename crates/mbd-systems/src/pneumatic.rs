@@ -18,14 +18,62 @@
 //! short or not. What crosses the outer boundary of the set is in the list of flows.
 //!
 //! The gas is an ideal gas with constant specific heats. Its kind is given by an
-//! [`AmbientGas`](mbd_core::AmbientGas): the composition of that description gives the gas
+//! [`AmbientGas`]: the composition of that description gives the gas
 //! constant and the ratio of specific heats, the latter at the temperature the description
 //! itself has, so describe the gas near the temperature the system works at. The pressure
 //! and density of the description are not read.
 //!
-//! The volumes are stepped explicitly. A step is good while the mass that passes through
-//! a volume in one step is a small share of the mass it holds; a host with a small
-//! volume between large openings takes shorter steps.
+//! # The step
+//!
+//! The volumes are stepped explicitly: the flows of a step are worked out from the
+//! pressures it begins with and held for the whole of it. What that costs is known.
+//!
+//! A volume gives at most [`gas_outflow_limit_kg`] in one step, a little under `1 / γ`
+//! of its gas, however long the step is. The recipe cuts a flow that asks for more and
+//! says so. The set keeps its account then, but it is stepped too slowly to follow that
+//! volume.
+//!
+//! An orifice whose two sides come to one pressure hunts about it. The flow goes as
+//! the square root of the pressure difference, which answers a small difference with a
+//! large flow, so a step carries the difference past zero and the next carries it back.
+//! The two sides end [`orifice_hunt_pa`] apart, now one way and now the other, and the
+//! flow turns round in every step. No step is short enough to end this, but the hunt
+//! goes with the square of the step: the step that keeps it at a pressure `δ` is
+//! `dt √(δ / hunt)`. How little gas moves in a step is no measure of it. Twenty litres
+//! at 300 kPa and 450 K behind an orifice of 5 cm² with a discharge of 0.8, stepped at
+//! 1/60 s, move 2 % of their gas in a step and hunt by 4.2 kPa.
+//!
+//! A volume that passes a flow comes to rest where what enters it is what leaves it,
+//! if the step is short enough. A flow `ṁ` of gas at the temperature `T` raises the
+//! pressure of a volume `V` by `dt γ R T ṁ / V` in a step where it enters, and lowers
+//! it by as much where it leaves. So one step multiplies a small departure of the
+//! pressure `p` of the volume from its rest by
+//!
+//! ```text
+//! 1 − S        S = (dt γ R / V) Σ T |∂ṁ / ∂p|
+//! ```
+//!
+//! summed over the flows of the volume that depend on its pressure. An orifice with
+//! the difference `Δ` across it adds `√(hunt / Δ)` to `S`, with [`orifice_hunt_pa`]
+//! worked out for this volume alone and `Δ` small against the pressure; a flow that
+//! does not depend on `p` adds nothing. While the far sides of the orifices are held,
+//! the departure dies away when `S < 2`, without passing the rest when `S <= 1`, and
+//! grows when `S > 2`: the volume then hunts although it has a flow to pass.
+//!
+//! Where the far sides are volumes that move as well, the departures work on each
+//! other and `S < 2` for each is not enough. A flow through an orifice with a small
+//! difference across it depends on that difference alone, so it answers the pressure
+//! of the far side as it answers that of the near side, with the sign turned. The
+//! pressures of the set then follow `1 − dt J`, where `J` is the diagonal of the
+//! `γ R / V` times a symmetric matrix that has, in the row of a volume,
+//! `Σ T |∂ṁ / ∂p|` on the diagonal and the terms of that sum, negated, at the volumes
+//! its flows go to. The eigenvalues of such a `J` are real and not negative, and none
+//! is above the greatest sum of the sizes of a row, which is at most twice the
+//! greatest `S / dt`. So `S < 1` for every volume is enough. No more can be promised:
+//! two equal volumes joined by one orifice hunt as soon as `S` is above 1.
+//!
+//! This is the account to first order: small departures, and the temperatures of the
+//! gas taken as they are.
 
 use mbd_core::AmbientGas;
 
@@ -40,6 +88,7 @@ mod tests;
 
 pub use orifice::{
     OrificeSpec, critical_pressure_ratio, orifice_flow_between_kg_s, orifice_flow_kg_s,
+    orifice_hunt_pa,
 };
 pub use regulator::{RegulatorSpec, regulator_flow_kg_s};
 pub use volume::{
