@@ -18,6 +18,7 @@ mod division;
 mod dry;
 mod inlet;
 mod order;
+mod sweep;
 
 const TANK_A: TankId = TankId(1);
 const TANK_B: TankId = TankId(2);

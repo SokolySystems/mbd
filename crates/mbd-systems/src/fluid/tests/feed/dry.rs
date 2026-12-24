@@ -3,7 +3,8 @@
 
 use super::books::step_checked;
 use super::{
-    DEAD_V, DT_S, LIVE_V, TANK_A, TANK_B, ask, boost_pump, close, feed, line, mass, network, tank,
+    DEAD_V, DT_S, LIVE_V, TANK_A, TANK_B, ask, boost_pump, close, feed, line, mass, network,
+    system, tank,
 };
 use crate::fluid::{FeedAvailability, FeedDemand, FeedInput, FeedSystemSpec, FluidNetwork};
 
@@ -41,7 +42,7 @@ fn tank_that_runs_dry_holds_nothing_and_its_pump_shows_no_pressure() {
             // The engine asks for nothing more and its valve stays open: the pump runs
             // in an empty tank and holds no pressure on the line.
             let out = feed(&mut net, &[draws(1, 0.0)], [LIVE_V, DEAD_V], false).unwrap();
-            assert!(out[0].pressure_pa <= LEAST_PA, "try {number}");
+            assert_eq!(out[0].pressure_pa, LEAST_PA, "try {number}");
         }
     }
 }
@@ -85,6 +86,31 @@ fn tank_that_runs_dry_above_one_too_low_to_feed_holds_nothing() {
 }
 
 #[test]
+fn tank_that_runs_dry_past_the_rated_flow_of_its_pump_holds_nothing() {
+    // Both tanks stand at 100 kPa and so does the junction: the engines ask 20 kg/s each
+    // through lines without loss. Tank A gives what its pump does, 2 kg/s, and then as
+    // much as tank B until it is dry; the two amounts must add up to all it holds.
+    let mut spec = system();
+    for line in &mut spec.lines {
+        line.loss_pa_per_kg_s2 = 0.0;
+    }
+    let input = FeedInput {
+        demands: &[draws(1, 20.0), draws(2, 20.0)],
+        boost_bus_v: &[LIVE_V, DEAD_V],
+        jet_motive_kg_s: &[0.0; 2],
+        crossfeed_open: &[true],
+        dt_s: 0.04,
+    };
+    for number in 0..TRIES {
+        let mut net = network(&[(TANK_A, 0.07 + little_kg(number)), (TANK_B, 400.0)]);
+        let out = step_checked(&spec, &mut net, &input).unwrap();
+        assert_eq!(mass(&net, TANK_A), 0.0, "try {number}");
+        assert_eq!(out[0].delivered_kg_s, 20.0, "try {number}");
+        assert_eq!(out[0].pressure_pa, 100_000.0, "try {number}");
+    }
+}
+
+#[test]
 fn tank_that_runs_dry_down_to_its_unusable_fuel_is_depleted() {
     // What can be taken is the mass less the unusable fuel, which rounds; the tank must
     // not be left with that last bit to give.
@@ -102,14 +128,14 @@ fn tank_that_runs_dry_down_to_its_unusable_fuel_is_depleted() {
     };
     for number in 0..TRIES {
         let mut net = FluidNetwork::new();
-        let (mut spec_a, state) = tank(TANK_A, 0.1 + little_kg(number));
-        spec_a.minimum_unusable_kg = 0.1;
+        let (mut spec_a, state) = tank(TANK_A, 0.013 + little_kg(number));
+        spec_a.minimum_unusable_kg = 0.013;
         net.add_tank(spec_a, state).unwrap();
         step_checked(&spec, &mut net, &input).unwrap();
         let left_kg = net.usable_propellant_kg(TANK_A).unwrap();
         assert_eq!(left_kg, 0.0, "try {number}");
         let state = net.tank_state(TANK_A).unwrap();
         assert_eq!(state.availability, FeedAvailability::Depleted);
-        assert!(close(state.mass_kg, 0.1), "try {number}");
+        assert!(close(state.mass_kg, 0.013), "try {number}");
     }
 }

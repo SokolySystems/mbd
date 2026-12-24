@@ -82,7 +82,7 @@ const CASES: usize = 64 * 4 * 3 * 3 * 2 * 2 * 2;
 
 /// `items` in their `number`th order: every order of four items comes up once as
 /// `number` runs from 0 to 23, and every order of three more than once.
-fn in_order<T: Copy>(items: &[T], number: usize) -> Vec<T> {
+pub(super) fn in_order<T: Clone>(items: &[T], number: usize) -> Vec<T> {
     let mut rest = items.to_vec();
     let mut pick = number;
     let mut ordered = Vec::new();
