@@ -15,6 +15,7 @@ mod books;
 mod carry;
 mod copy;
 mod division;
+mod inlet;
 mod order;
 
 const TANK_A: TankId = TankId(1);
@@ -111,6 +112,7 @@ fn ask(line: u16, kg_s: f64) -> FeedDemand {
         line,
         kg_s,
         shutoff_open: true,
+        least_inlet_abs_pa: 0.0,
     }
 }
 
@@ -275,6 +277,7 @@ fn open_crossfeed_between_tanks_at_the_same_pressure_shares_equally() {
             line: 2,
             kg_s: 0.25,
             shutoff_open: false,
+            least_inlet_abs_pa: 0.0,
         },
     ];
     let out = feed(&mut net, &one_engine, [DEAD_V; 2], true).unwrap();
@@ -330,6 +333,7 @@ fn closed_shutoff_valve_delivers_nothing() {
             line: 1,
             kg_s: 0.5,
             shutoff_open: false,
+            least_inlet_abs_pa: 0.0,
         },
         ask(2, 0.5),
     ];

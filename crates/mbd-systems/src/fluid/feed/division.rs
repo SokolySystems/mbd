@@ -39,6 +39,8 @@ pub(super) struct Branch {
     pub(super) loss_pa_per_kg_s2: f64,
     /// Flow asked, kg/s; zero behind a closed shut-off valve.
     pub(super) asked_kg_s: f64,
+    /// Lowest pressure the engine draws its end down to, Pa.
+    pub(super) least_pa: f64,
     /// Whether the shut-off valve is open.
     pub(super) open: bool,
 }
@@ -101,10 +103,10 @@ pub(super) fn feed_lines(
     };
     let mut outputs = alloc::vec![nothing; branches.len()];
     for (junction, at) in &settled {
-        let share = draw(junction, at, network)?;
+        let given_kg = draw(junction, at, network)?;
         for line in &junction.lines {
             if let Some(output) = outputs.get_mut(line.place) {
-                *output = line_output(line, at.pressure_pa, share)?;
+                *output = line_output(line, at.pressure_pa, at.share(line, given_kg))?;
             }
         }
     }
@@ -177,6 +179,7 @@ fn gather_branches(
             group: place,
             loss_pa_per_kg_s2: line.loss_pa_per_kg_s2,
             asked_kg_s,
+            least_pa: demand.map_or(0.0, |demand| demand.least_inlet_abs_pa),
             open,
         });
     }
@@ -221,7 +224,7 @@ fn join_groups(
 }
 
 /// Takes from the tanks of a settled junction what its lines carry in the step, and
-/// returns the share of it that the tanks gave: 1 unless they hold less.
+/// returns what the tanks gave, kg.
 ///
 /// Each tank gives at least what it would with the junction a hair higher. The rest is
 /// shared equally among the tanks as far as each has more to give where the junction
@@ -268,16 +271,17 @@ fn draw(
         tally.take(network, part.tank, tally.left_kg)?;
     }
     if tally.left_kg <= 0.0 {
-        return Ok(1.0);
+        return Ok(at.wanted_kg);
     }
-    Ok((tally.given_kg / at.wanted_kg).clamp(0.0, 1.0))
+    Ok(tally.given_kg)
 }
 
 /// Pressure and flow at the engine end of one line whose junction stands at
-/// `junction_pa` and whose tanks gave `share` of what the lines carry there.
+/// `junction_pa` and whose tanks gave `share` of what the line carries there.
 ///
 /// A line that delivers less than its engine asks has used up the pressure of its
-/// junction, or its tanks ran dry: either way none is left at the engine.
+/// junction, or its tanks ran dry: either way the engine has drawn its end down to its
+/// least pressure. So has one that asks for fuel behind a closed shut-off valve.
 fn line_output(
     line: &Branch,
     junction_pa: f64,
@@ -285,16 +289,19 @@ fn line_output(
 ) -> Result<FeedLineOutput, SystemsError> {
     if !line.open {
         return Ok(FeedLineOutput {
-            pressure_pa: 0.0,
+            pressure_pa: line.least_pa,
             delivered_kg_s: 0.0,
         });
     }
     let delivered_kg_s = Junction::carried_kg_s(line, junction_pa) * share;
     let pressure_pa = if delivered_kg_s < line.asked_kg_s {
-        0.0
-    } else {
+        line.least_pa
+    } else if delivered_kg_s > 0.0 {
         let loss_pa = line.loss_pa_per_kg_s2 * delivered_kg_s * delivered_kg_s;
-        (junction_pa - loss_pa).max(0.0)
+        (junction_pa - loss_pa).max(line.least_pa)
+    } else {
+        // Nothing is asked: the engine's end stands at the junction's pressure.
+        junction_pa
     };
     Ok(FeedLineOutput {
         pressure_pa: check_finite("feed.pressure_pa", pressure_pa)?,

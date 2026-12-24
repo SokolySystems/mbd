@@ -30,6 +30,34 @@ pub(super) struct Settled {
     pub(super) above_pa: Option<f64>,
     /// Fuel the lines carry in the step at that pressure, kg.
     pub(super) wanted_kg: f64,
+    /// Set when `pinning` lines hold the junction where it is: below that pressure they
+    /// carry nothing, and there they ask more than the tanks give. It is what the other
+    /// lines carry in the step, kg; the pinning lines share what those leave.
+    pinned_over_kg: Option<f64>,
+}
+
+impl Settled {
+    /// The share of what `line` carries that it gets when the tanks gave `given_kg`.
+    pub(super) fn share(&self, line: &Branch, given_kg: f64) -> f64 {
+        let (given_kg, wanted_kg) = match self.pinned_over_kg {
+            None => (given_kg, self.wanted_kg),
+            Some(others_kg) if pinning(line, self.pressure_pa) => {
+                (given_kg - others_kg, self.wanted_kg - others_kg)
+            }
+            Some(_) => return 1.0,
+        };
+        if given_kg < wanted_kg {
+            (given_kg / wanted_kg).clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    }
+}
+
+/// Whether `line` loses nothing and its engine draws down to exactly `pressure_pa`: it
+/// carries anything there up to what is asked, and nothing below.
+fn pinning(line: &Branch, pressure_pa: f64) -> bool {
+    line.loss_pa_per_kg_s2 <= 0.0 && line.least_pa == pressure_pa
 }
 
 impl<'a> Junction<'a> {
@@ -64,10 +92,14 @@ impl<'a> Junction<'a> {
     }
 
     /// Flow `line` carries with its junction at `pressure_pa`, kg/s: what its engine
-    /// asks, but no more than that pressure pushes through the line's loss.
+    /// asks, but no more than that pressure pushes through the line's loss against the
+    /// least pressure at the engine, and nothing when it stands below that.
     pub(super) fn carried_kg_s(line: &Branch, pressure_pa: f64) -> f64 {
-        if line.loss_pa_per_kg_s2 > 0.0 {
-            let most_kg_s = libm::sqrt(pressure_pa / line.loss_pa_per_kg_s2);
+        if pressure_pa < line.least_pa {
+            0.0
+        } else if line.loss_pa_per_kg_s2 > 0.0 {
+            let push_pa = pressure_pa - line.least_pa;
+            let most_kg_s = libm::sqrt(push_pa / line.loss_pa_per_kg_s2);
             line.asked_kg_s.min(most_kg_s)
         } else {
             line.asked_kg_s
@@ -125,7 +157,25 @@ impl<'a> Junction<'a> {
             pressure_pa,
             above_pa,
             wanted_kg: self.carried_kg(pressure_pa),
+            pinned_over_kg: None,
         }
+    }
+
+    /// The junction at `pressure_pa`, where its tanks give less than its lines carry, if
+    /// lines without loss hold it there: if the other lines leave them any fuel at all.
+    fn pinned_at(&self, pressure_pa: f64) -> Option<Settled> {
+        let mut others_kg = 0.0;
+        for line in &self.lines {
+            if !pinning(line, pressure_pa) {
+                others_kg += Self::carried_kg_s(line, pressure_pa) * self.input.dt_s;
+            }
+        }
+        (self.offered_kg(pressure_pa) > others_kg).then(|| Settled {
+            pressure_pa,
+            above_pa: None,
+            wanted_kg: self.carried_kg(pressure_pa),
+            pinned_over_kg: Some(others_kg),
+        })
     }
 
     /// Finds the pressure of the junction: the highest at which the tanks give what the
@@ -135,7 +185,9 @@ impl<'a> Junction<'a> {
     /// lines carry more than the tanks give even at no pressure, which only lines
     /// without loss can, the junction has none. Between the two the pressures an `f64`
     /// holds are halved by their bit patterns, which are in the order of the pressures,
-    /// until the highest that is covered and the next above it are neighbours.
+    /// until the highest that is covered and the next above it are neighbours. What the
+    /// lines carry jumps up from the one to the other where a line without loss begins to
+    /// carry, and the junction then stands where it does.
     pub(super) fn settle(&self) -> Result<Settled, SystemsError> {
         let mut top_pa = 0.0_f64;
         for tank in &self.tanks {
@@ -145,7 +197,8 @@ impl<'a> Junction<'a> {
             return Ok(self.settled_at(top_pa, None));
         }
         if !self.covers(0.0) {
-            return Ok(self.settled_at(0.0, None));
+            let pinned = self.pinned_at(0.0);
+            return Ok(pinned.unwrap_or_else(|| self.settled_at(0.0, None)));
         }
         let mut covered = 0.0_f64.to_bits();
         let mut short = top_pa.to_bits();
@@ -165,6 +218,8 @@ impl<'a> Junction<'a> {
                 detail: alloc::format!("feed junction did not settle below {top_pa} Pa"),
             });
         }
-        Ok(self.settled_at(f64::from_bits(covered), Some(f64::from_bits(short))))
+        let (covered_pa, short_pa) = (f64::from_bits(covered), f64::from_bits(short));
+        let pinned = self.pinned_at(short_pa);
+        Ok(pinned.unwrap_or_else(|| self.settled_at(covered_pa, Some(short_pa))))
     }
 }

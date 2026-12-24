@@ -49,12 +49,18 @@ pub struct FeedDemand {
     pub kg_s: f64,
     /// Whether the shut-off valve at the engine end of the line is open.
     pub shutoff_open: bool,
+    /// The lowest pressure the engine draws its end of the line down to, Pa: absolute,
+    /// as the pressures in the tanks are. Fuel comes to the engine only while more than
+    /// this pushes it, and an engine that is short of fuel stands at it. Zero is an
+    /// engine that draws its end down to nothing.
+    pub least_inlet_abs_pa: f64,
 }
 
 /// What one line gives at its engine end.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FeedLineOutput {
-    /// Pressure at the engine, Pa. Zero while the line delivers less than is asked.
+    /// Pressure at the engine, Pa: absolute, as the pressures in the tanks are. It is
+    /// [`FeedDemand::least_inlet_abs_pa`] while the line delivers less than is asked.
     pub pressure_pa: f64,
     /// Flow delivered to the engine, kg/s: never more than is asked.
     pub delivered_kg_s: f64,
@@ -147,8 +153,10 @@ pub struct FeedInput<'a> {
 /// which has one pressure. For each junction:
 ///
 /// 1. A line behind an open shut-off valve carries what its engine asks, but no more
-///    than the pressure of the junction pushes through it: the flow at which
-///    `loss_pa_per_kg_s2` times its square is that pressure.
+///    than the pressure of the junction pushes through it against the least pressure at
+///    that engine ([`FeedDemand::least_inlet_abs_pa`]): the flow at which
+///    `loss_pa_per_kg_s2` times its square is the difference of the two. A junction
+///    below that pressure pushes nothing, and no fuel comes back from the engine.
 /// 2. Each of its tanks that can feed (usable fuel over a covered outlet when the step
 ///    begins) pushes with the tank pressure plus the best head of the pumps in it at the
 ///    flow the tank gives. The junction takes the highest pressure at which its tanks
@@ -166,9 +174,12 @@ pub struct FeedInput<'a> {
 ///
 /// So an engine gets less than it asks when its junction cannot push that much through
 /// its line, as with a pump switched off, or when the tanks do not hold it. Either way
-/// the pressure at that engine is zero. Lines without loss are held back by no
-/// pressure: when they ask more than the tanks hold, each gets the same share of what
-/// it asks.
+/// that engine stands at its least pressure. A line without loss carries all that is
+/// asked at any pressure from that least one up. When such lines ask more than the
+/// others leave, the junction stands at the least pressure of their engines and each
+/// gets the same share of what it asks.
+///
+/// Every pressure here is absolute, in the tanks, at the junctions and at the engines.
 ///
 /// Fuel leaves the tanks through [`FluidNetwork::withdraw_propellant`] alone, and the
 /// lines deliver what the tanks gave. No fuel enters a tank: the motive flow of a jet
@@ -176,9 +187,10 @@ pub struct FeedInput<'a> {
 /// touched.
 ///
 /// A line's pressure at the engine is the pressure of its junction less
-/// `loss_pa_per_kg_s2` times the square of the flow it delivers, and never below zero.
-/// Behind a closed shut-off valve, or with no tank that can feed, both the pressure and
-/// the flow are zero. A step of no duration delivers nothing.
+/// `loss_pa_per_kg_s2` times the square of the flow it delivers. Behind a closed shut-off
+/// valve, or with no tank that can feed, the flow is zero and an engine that asks for
+/// fuel has drawn its end down to its least pressure. A step of no duration delivers
+/// nothing.
 ///
 /// Outputs are in the order of [`FeedSystemSpec::lines`]. What a line is given and what
 /// a tank is left with do not depend on that order, nor on the order of the pumps, the
@@ -228,6 +240,8 @@ fn check_input(
     let mut asked_kg_s = 0.0;
     for (index, demand) in input.demands.iter().enumerate() {
         spec.find_line(demand.line)?;
+        let least_pa = demand.least_inlet_abs_pa;
+        check_non_negative("feed_demand.least_inlet_abs_pa", least_pa)?;
         asked_kg_s += check_non_negative("feed_demand.kg_s", demand.kg_s)?;
         check_finite("feed_demand.kg_s", asked_kg_s)?;
         check_finite("feed_demand.kg", asked_kg_s * input.dt_s)?;

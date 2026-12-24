@@ -3,7 +3,8 @@
 use super::books::step_checked;
 use super::{DEAD_V, DT_S, LIVE_V, TANK_A, TANK_B, TANK_C, ask, boost_pump, jet_pump, tank};
 use crate::fluid::{
-    CrossfeedSpec, FeedDemand, FeedInput, FeedLineSpec, FeedSystemSpec, FluidNetwork, TankId,
+    CrossfeedSpec, FeedDemand, FeedInput, FeedLineOutput, FeedLineSpec, FeedSystemSpec,
+    FluidNetwork, TankId,
 };
 
 const TANKS: [TankId; 3] = [TANK_A, TANK_B, TANK_C];
@@ -40,6 +41,10 @@ const LOSSES: [[f64; 4]; 2] = [
 /// Motive flow through the jet pump in tank B, kg/s: none, and enough for 52 kPa.
 const MOTIVE_KG_S: [f64; 2] = [0.0, 0.13];
 
+/// The pressure the engines of lines 1 to 4 draw down to, Pa: nothing, and pressures
+/// below, at and above those in the tanks. The third is that of the line without loss.
+const LEAST_ABS_PA: [[f64; 4]; 2] = [[0.0; 4], [20_000.0, 130_000.0, 99_999.0, 100_000.0]];
+
 /// One arrangement with its tanks, valves, switches and demands.
 #[derive(Clone, Copy)]
 struct Case {
@@ -47,6 +52,7 @@ struct Case {
     pressures_pa: [f64; 3],
     asked_kg_s: [f64; 4],
     losses: [f64; 4],
+    least_abs_pa: [f64; 4],
     motive_kg_s: f64,
     /// Whether the boost pump in each tank runs.
     pumps_on: [bool; 3],
@@ -66,12 +72,13 @@ fn case(number: usize) -> Case {
         asked_kg_s: ASKED_KG_S[(rest / 12) % 3],
         losses: LOSSES[(rest / 36) % 2],
         motive_kg_s: MOTIVE_KG_S[(rest / 72) % 2],
+        least_abs_pa: LEAST_ABS_PA[(rest / 144) % 2],
     }
 }
 
 /// How many cases there are: 64 settings of the pumps and crossfeeds for each choice
-/// of masses, pressures, demands, losses and motive flow.
-const CASES: usize = 64 * 4 * 3 * 3 * 2 * 2;
+/// of masses, pressures, demands, losses, motive flow and least pressures.
+const CASES: usize = 64 * 4 * 3 * 3 * 2 * 2 * 2;
 
 /// `items` in their `number`th order: every order of four items comes up once as
 /// `number` runs from 0 to 23, and every order of three more than once.
@@ -85,6 +92,41 @@ fn in_order<T: Copy>(items: &[T], number: usize) -> Vec<T> {
         pick /= count;
     }
     ordered
+}
+
+/// The bits of the pressure and the flow of lines 1 to 4 in `out`, each checked against
+/// what its engine asks and how far it draws its end down.
+fn line_bits(case: &Case, spec: &FeedSystemSpec, out: &[FeedLineOutput]) -> Vec<u64> {
+    let mut bits = Vec::new();
+    for id in 1..=4 {
+        let place = spec.lines.iter().position(|line| line.id == id).unwrap();
+        let (pressure_pa, got_kg_s) = (out[place].pressure_pa, out[place].delivered_kg_s);
+        // No engine gets more than it asks, and one that gets less stands at its least
+        // pressure. One that gets fuel is not below it.
+        let asked_kg_s = case.asked_kg_s[usize::from(id) - 1];
+        let least_pa = case.least_abs_pa[usize::from(id) - 1];
+        assert!(
+            (0.0..=asked_kg_s).contains(&got_kg_s),
+            "line {id}: {got_kg_s} kg/s"
+        );
+        assert!(
+            pressure_pa >= 0.0 && pressure_pa.is_finite(),
+            "line {id}: {pressure_pa} Pa"
+        );
+        assert!(
+            got_kg_s == asked_kg_s || pressure_pa == least_pa,
+            "line {id}: {:?}",
+            out[place]
+        );
+        assert!(
+            got_kg_s == 0.0 || pressure_pa >= least_pa,
+            "line {id}: {:?}",
+            out[place]
+        );
+        bits.push(pressure_pa.to_bits());
+        bits.push(got_kg_s.to_bits());
+    }
+    bits
 }
 
 /// What one step of `case` gives when its tanks, lines, pumps, crossfeeds and demands
@@ -123,7 +165,10 @@ fn step_bits(case: &Case, order: usize) -> Vec<u64> {
     };
     let demands: Vec<FeedDemand> = in_order(&[0, 1, 2, 3], 23 - order)
         .into_iter()
-        .map(|place| ask(place as u16 + 1, case.asked_kg_s[place]))
+        .map(|place| FeedDemand {
+            least_inlet_abs_pa: case.least_abs_pa[place],
+            ..ask(place as u16 + 1, case.asked_kg_s[place])
+        })
         .collect();
     let volts = |&place: &usize| if case.pumps_on[place] { LIVE_V } else { DEAD_V };
     let bus_v: Vec<f64> = pumps.iter().map(volts).collect();
@@ -139,28 +184,7 @@ fn step_bits(case: &Case, order: usize) -> Vec<u64> {
         dt_s: DT_S,
     };
     let out = step_checked(&spec, &mut net, &input).unwrap();
-    let mut bits = Vec::new();
-    for id in 1..=4 {
-        let place = spec.lines.iter().position(|line| line.id == id).unwrap();
-        let (pressure_pa, got_kg_s) = (out[place].pressure_pa, out[place].delivered_kg_s);
-        // No engine gets more than it asks, and one that gets less is shown no pressure.
-        let asked_kg_s = case.asked_kg_s[usize::from(id) - 1];
-        assert!(
-            (0.0..=asked_kg_s).contains(&got_kg_s),
-            "line {id}: {got_kg_s} kg/s"
-        );
-        assert!(
-            pressure_pa >= 0.0 && pressure_pa.is_finite(),
-            "line {id}: {pressure_pa} Pa"
-        );
-        assert!(
-            got_kg_s == asked_kg_s || pressure_pa == 0.0,
-            "line {id}: {:?}",
-            out[place]
-        );
-        bits.push(pressure_pa.to_bits());
-        bits.push(got_kg_s.to_bits());
-    }
+    let mut bits = line_bits(case, &spec, &out);
     for id in TANKS {
         bits.push(net.tank_state(id).unwrap().mass_kg.to_bits());
     }
@@ -196,6 +220,7 @@ fn three_alike_tanks_at_one_pressure_give_the_same_bits_in_all_orders() {
         asked_kg_s: ASKED_KG_S[0],
         losses: LOSSES[0],
         motive_kg_s: 0.0,
+        least_abs_pa: [0.0; 4],
         pumps_on: [false; 3],
         crossfeeds_open: [true; 3],
     };
