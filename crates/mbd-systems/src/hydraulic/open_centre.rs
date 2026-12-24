@@ -164,6 +164,13 @@ struct Selected {
     room: f64,
 }
 
+impl Selected {
+    /// Volume the actuator takes to reach the end of its stroke, m³.
+    fn room_m3(&self) -> f64 {
+        self.room * self.swept_m3
+    }
+}
+
 /// Advances an open-centre circuit by `input.dt_s`.
 ///
 /// While no demand asks an actuator to move, the bypass is open: the pumps circulate to
@@ -179,11 +186,12 @@ struct Selected {
 /// move, the pressure is the most the circuit can reach, and the pumps discharge over
 /// the relief valve.
 ///
-/// The volume the pumps deliver in the step at that pressure is shared among the
-/// actuators that can move, in the order of `actuators`: with `n` of them still to
-/// serve, the next is offered one `n`-th of what is left, takes no more than brings it
-/// to the end of its stroke, and leaves the rest to those after it. What none can take
-/// returns to the reservoir. An actuator that is not asked to move holds its position.
+/// The volume the pumps deliver in the step at that pressure is shared equally among
+/// the actuators that can move. One that reaches the end of its stroke on less than
+/// its share leaves the rest to those still moving, so the travel of an actuator does
+/// not depend on the order of `actuators`. What is left when all have reached their
+/// ends returns to the reservoir. An actuator that is not asked to move holds its
+/// position.
 ///
 /// An actuator returns as much fluid as it takes, so the reservoir changes by the leak
 /// alone: `input.leak_m3_s` drains it until it is empty. A circuit whose reservoir is
@@ -388,24 +396,29 @@ fn loaded_pressure_pa(movers: &[Selected], idle_pa: f64, top_pa: f64) -> f64 {
         .fold(idle_pa, |need_pa, mover| need_pa.max(mover.need_pa))
 }
 
-/// Shares `volume_m3` among the actuators that can move, in their order.
+/// Shares `volume_m3` equally among the actuators that can move.
+///
+/// They are served from the one nearest the end of its stroke. One that reaches its
+/// end on an equal share of what is left takes what it needs and leaves the rest to
+/// the others; those that cannot reach theirs travel on equal shares of that rest. The
+/// outcome is the same in whatever order the actuators are listed.
 fn move_actuators(movers: &[Selected], states: &mut [ActuatorState], volume_m3: f64) {
+    let mut nearest_first: Vec<&Selected> = movers.iter().collect();
+    nearest_first.sort_by(|a, b| a.room_m3().total_cmp(&b.room_m3()));
     let mut waiting = movers.iter().fold(0.0_f64, |count, _| count + 1.0);
     let mut left_m3 = volume_m3;
-    for mover in movers {
-        let offered_m3 = left_m3 / waiting;
-        waiting -= 1.0;
-        let room_m3 = mover.room * mover.swept_m3;
-        let Some(state) = states.get_mut(mover.index) else {
-            continue;
-        };
-        if offered_m3 >= room_m3 {
+    let mut queue = nearest_first.into_iter().peekable();
+    while let Some(mover) = queue.next_if(|mover| left_m3 / waiting >= mover.room_m3()) {
+        if let Some(state) = states.get_mut(mover.index) {
             state.position = if mover.direction > 0.0 { 1.0 } else { 0.0 };
-            left_m3 -= room_m3;
-        } else {
-            let travelled = offered_m3 / mover.swept_m3;
+        }
+        left_m3 -= mover.room_m3();
+        waiting -= 1.0;
+    }
+    for mover in queue {
+        let travelled = left_m3 / waiting / mover.swept_m3;
+        if let Some(state) = states.get_mut(mover.index) {
             state.position = (state.position + mover.direction * travelled).clamp(0.0, 1.0);
-            left_m3 -= offered_m3;
         }
     }
 }

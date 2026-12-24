@@ -5,6 +5,7 @@ use super::{
 use crate::error::SystemsError;
 
 mod accumulator;
+mod sharing;
 
 /// Duration of a step, s.
 const DT_S: f64 = 0.125;
@@ -269,7 +270,7 @@ fn stalled_actuator_holds_the_circuit_at_relief_pressure() {
 }
 
 #[test]
-fn selected_actuators_share_the_flow_in_the_order_of_their_specifications() {
+fn selected_actuators_share_the_flow_equally() {
     let pumps = [pump(0.0)];
     let actuators = [actuator(1), actuator(2)];
     let both = [extend(1, 0.0), extend(2, 0.0)];
@@ -287,7 +288,7 @@ fn selected_actuators_share_the_flow_in_the_order_of_their_specifications() {
     assert_eq!(positions[0].position, 1.0);
     assert!(close(positions[1].position, 0.06));
 
-    // The order is that of the specifications, not that of the demands.
+    // The demands may come in any order.
     let reversed = [extend(2, 0.0), extend(1, 0.0)];
     let mut again = [at(0.96), at(0.0)];
     step(&pumps, &actuators, &mut again, &reversed);
