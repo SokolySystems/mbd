@@ -11,7 +11,8 @@
 //!   electric ion/Hall thrusters, VLEO `AtomicO`-collecting ABEP thrusters, multi-species
 //!   airbreathing engines, and structural/ground plume impingement.
 //! - [`electrical`]: Solar arrays, primary/secondary batteries, RTGs/fuel cells/alternators, and
-//!   priority load-shedding distribution buses emitting per-site `PowerRailState`.
+//!   priority load-shedding distribution buses emitting per-site `PowerRailState`; direct-current
+//!   networks solved for voltage, with breakers, contactors, batteries and starter-generators.
 //! - [`thermal`]: Lumped-capacitance thermal conduction/radiation/coolant networks, multi-species
 //!   entry TPS ablation with RF plasma blackout, and VLEO atomic oxygen surface erosion.
 //! - [`payload`]: Conserved inter-component crew/sample/cargo payload mass transfer.
@@ -40,9 +41,14 @@ pub mod propulsion;
 pub mod thermal;
 
 pub use electrical::{
-    BatterySpec, BatteryState, ComponentRailOutput, ElectricalBus, ElectricalEnvInput,
-    ElectricalStepOutput, PowerGeneratorKind, PowerGeneratorSpec, PowerGeneratorState,
-    SolarArraySpec, SolarArrayState, evaluate_solar_array,
+    BATTERY_REFERENCE_TEMPERATURE_K, BatteryCircuitOutput, BatteryCircuitSpec, BatteryCircuitState,
+    BatterySpec, BatteryState, BranchId, BranchKind, BranchSpec, BranchState, BreakerSpec,
+    BreakerState, BusId, ComponentRailOutput, ContactorSpec, ContactorState, ElectricalBus,
+    ElectricalEnvInput, ElectricalNetwork, ElectricalStepOutput, LoadLaw, MachineMode, NetworkLoad,
+    NetworkSolution, PowerGeneratorKind, PowerGeneratorSpec, PowerGeneratorState, SolarArraySpec,
+    SolarArrayState, SourceTerminal, StarterGeneratorSpec, battery_terminal, evaluate_solar_array,
+    machine_terminal, machine_torque_nm, pull_breaker, reset_breaker, step_battery_circuit,
+    step_breaker, step_contactor,
 };
 pub use error::SystemsError;
 pub use fluid::{
