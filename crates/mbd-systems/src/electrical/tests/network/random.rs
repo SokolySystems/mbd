@@ -1,5 +1,9 @@
 use super::*;
 
+mod chains;
+mod light;
+mod range;
+
 /// Numbers that are the same on every machine: a linear congruential generator of 64
 /// bits, read from its upper bits.
 struct Dice(u64);
@@ -78,6 +82,30 @@ impl Case {
     fn load(&mut self, bus: u16, law: LoadLaw, feeder_ohm: f64) {
         let branch = self.branch(|id| feeder(id, bus, feeder_ohm), true);
         self.loads.push(consumer(bus, branch, law));
+    }
+
+    /// For each bus bar the highest voltage of the terminals that can give current and
+    /// reach it through ties, one-way links forwards alone; 0.0 with none.
+    fn tops_v(&self) -> Vec<f64> {
+        let mut tops = vec![0.0_f64; self.net.buses().len()];
+        let place = |bus: BusId| usize::from(bus.0) - 1;
+        for (terminal, &closed) in self.terminals.iter().zip(&self.closed) {
+            let feeder = usize::from(terminal.branch.0) - 1;
+            let bus = place(self.net.branches()[feeder].0.from);
+            if closed && terminal.limit_a > 0.0 {
+                tops[bus] = tops[bus].max(terminal.open_circuit_v);
+            }
+        }
+        for _ in 0..tops.len() {
+            for (spec, _) in self.net.branches() {
+                let (from, to) = (place(spec.from), place(spec.to));
+                tops[to] = tops[to].max(tops[from]);
+                if spec.kind == BranchKind::Link {
+                    tops[from] = tops[from].max(tops[to]);
+                }
+            }
+        }
+        tops
     }
 
     /// A load of a random kind on `bus`: resistances of `watts` at 28 V, constant
@@ -243,20 +271,14 @@ fn check(case: &mut Case, left_a: f64, seen: &mut Seen) {
     assert_eq!(bits(&solution), bits(&fresh));
     assert_eq!(bits(&solution), bits(&repeated));
 
-    // No bus bar above the highest voltage of a terminal that gives, none below zero.
-    let giving = case.terminals.iter().zip(&case.closed);
-    let top_v = giving
-        .filter(|&(terminal, &closed)| closed && terminal.limit_a > 0.0)
-        .fold(0.0, |top: f64, (terminal, _)| {
-            top.max(terminal.open_circuit_v)
-        });
-    for &(bus, bus_v) in &solution.bus_voltage_v {
+    // No bus bar above the terminals that can feed it, none below zero.
+    let tops = case.tops_v();
+    for (&(bus, bus_v), top_v) in solution.bus_voltage_v.iter().zip(tops) {
         assert!(
-            bus_v.is_finite() && bus_v >= 0.0,
-            "bus {} at {bus_v} V",
+            bus_v >= 0.0 && bus_v <= top_v * (1.0 + 1e-12),
+            "bus {} at {bus_v} V, fed from {top_v} V",
             bus.0
         );
-        assert!(bus_v <= top_v * (1.0 + 1e-12), "bus {} at {bus_v} V", bus.0);
     }
 
     // The currents into every bus bar add up to nothing.
