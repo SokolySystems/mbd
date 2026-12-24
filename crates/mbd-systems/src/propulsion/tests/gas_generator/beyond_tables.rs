@@ -1,0 +1,171 @@
+use super::{INLET_K, nothing_given, small_core, table};
+use crate::propulsion::{
+    GasGeneratorSpec, GasGeneratorState, GasGeneratorStepInput, GasGeneratorStepOutput,
+    step_gas_generator,
+};
+
+/// Step of these runs, s.
+const DT_S: f64 = 1.0 / 60.0;
+/// Steps in two minutes.
+const TWO_MINUTES: u32 = 7_200;
+
+/// The small core at the last point of its tables, 3000 rad/s, with a full manifold.
+fn at_the_last_point(lit: bool) -> GasGeneratorState {
+    GasGeneratorState {
+        speed_rad_s: 3000.0,
+        lit,
+        manifold_kg: small_core().manifold_kg,
+        ..GasGeneratorState::at_rest(INLET_K)
+    }
+}
+
+/// Takes `steps` steps, at least one, under one input. Returns the report of the last
+/// and the highest speed any of them ended at, rad/s.
+fn advance(
+    spec: &GasGeneratorSpec,
+    state: &mut GasGeneratorState,
+    input: &GasGeneratorStepInput,
+    steps: u32,
+) -> (GasGeneratorStepOutput, f64) {
+    let mut report = step_gas_generator(spec, state, input, DT_S).unwrap();
+    let mut top_rad_s = state.speed_rad_s;
+    for _ in 1..steps {
+        report = step_gas_generator(spec, state, input, DT_S).unwrap();
+        top_rad_s = top_rad_s.max(state.speed_rad_s);
+    }
+    (report, top_rad_s)
+}
+
+#[test]
+fn more_fuel_than_the_last_point_needs_settles_the_rotor_a_little_above_it() {
+    let spec = small_core();
+    let mut state = at_the_last_point(true);
+    // The last point, full speed, holds on 0.12 kg/s. This is 0.13 kg/s.
+    let input = GasGeneratorStepInput {
+        fuel_kg_s: 0.13,
+        ..nothing_given()
+    };
+    let (report, top_rad_s) = advance(&spec, &mut state, &input, TWO_MINUTES);
+
+    // Above the last point the sustaining fuel goes on along its last segment, 0.18 kg/s
+    // per unit of speed fraction, and meets 0.13 kg/s at 1 + 0.01 / 0.18 of full speed.
+    // The rotor comes to that speed from below and holds it.
+    let settled = 1.0 + 0.01 / 0.18;
+    let speed_fraction = state.speed_rad_s / spec.full_speed_rad_s;
+    assert!(
+        (speed_fraction - settled).abs() < 1e-9,
+        "speed fraction {speed_fraction} after two minutes, gas {} K",
+        report.gas_k
+    );
+    assert!(top_rad_s <= settled * spec.full_speed_rad_s + 1e-6);
+    assert!(report.lit);
+    assert!(report.acceleration_rad_s2.abs() < 1e-6);
+
+    // The drag goes on with its 70 N·m per unit of speed fraction, and the turbine
+    // meets it.
+    let drag_nm = 50.0 + 70.0 * (0.01 / 0.18);
+    assert!((report.drag_torque_nm - drag_nm).abs() < 1e-6);
+    assert!((report.turbine_torque_nm - drag_nm).abs() < 1e-6);
+    // The air goes on with its 3 per unit of speed fraction, to 2.5 + 3 * 0.01 / 0.18 =
+    // 8 / 3 of the idle flow: the gas stands 400 K * (0.13 / 0.03) / (8 / 3) = 650 K
+    // above the inlet.
+    assert!((report.gas_k - (INLET_K + 650.0)).abs() < 1e-6);
+
+    // Back on the fuel that holds the last point, the rotor comes back to it.
+    let input = GasGeneratorStepInput {
+        fuel_kg_s: 0.12,
+        ..nothing_given()
+    };
+    advance(&spec, &mut state, &input, TWO_MINUTES);
+    assert!(
+        (state.speed_rad_s - 3000.0).abs() < 1e-6,
+        "speed {} rad/s on the fuel of the last point",
+        state.speed_rad_s
+    );
+}
+
+#[test]
+fn more_torque_than_the_last_point_drags_settles_where_the_drag_meets_it() {
+    let spec = small_core();
+    let mut state = at_the_last_point(false);
+    // No fuel and no flame: 60 N·m on the shaft against the 50 N·m the last point drags.
+    let input = GasGeneratorStepInput {
+        shaft_torque_nm: 60.0,
+        ..nothing_given()
+    };
+    let (report, top_rad_s) = advance(&spec, &mut state, &input, TWO_MINUTES);
+
+    // The drag goes on with its 70 N·m per unit of speed fraction and meets 60 N·m at
+    // 1 + 10 / 70 of full speed.
+    let settled = 1.0 + 10.0 / 70.0;
+    let speed_fraction = state.speed_rad_s / spec.full_speed_rad_s;
+    assert!(
+        (speed_fraction - settled).abs() < 1e-9,
+        "speed fraction {speed_fraction} after two minutes"
+    );
+    assert!(top_rad_s <= settled * spec.full_speed_rad_s + 1e-6);
+    assert!((report.drag_torque_nm - 60.0).abs() < 1e-6);
+    assert_eq!(report.turbine_torque_nm, 0.0);
+    assert!(report.acceleration_rad_s2.abs() < 1e-6);
+}
+
+#[test]
+fn below_its_first_point_a_table_holds_its_first_value() {
+    // Tables that start at a quarter and at half of full speed. Lines through their
+    // first two points would reach rest at -5 N·m of drag, at -0.06 kg/s of sustaining
+    // fuel and at -0.5 of the idle air.
+    let mut spec = small_core();
+    spec.drag_nm = table(&[(0.25, 5.0), (0.5, 15.0), (1.0, 50.0)]);
+    spec.sustain_fuel_kg_s = table(&[(0.5, 0.03), (1.0, 0.12)]);
+    spec.air_fraction = table(&[(0.5, 1.0), (1.0, 2.5)]);
+
+    // At rest the drag is the 5 N·m of the first point: 4 N·m on the shaft turn nothing.
+    let mut state = GasGeneratorState::at_rest(INLET_K);
+    let input = GasGeneratorStepInput {
+        shaft_torque_nm: 4.0,
+        ..nothing_given()
+    };
+    let report = step_gas_generator(&spec, &mut state, &input, DT_S).unwrap();
+    assert_eq!(report.drag_torque_nm, 5.0);
+    assert_eq!(report.acceleration_rad_s2, 0.0);
+    assert_eq!(state.speed_rad_s, 0.0);
+
+    // At a tenth of full speed, lit, the 0.03 kg/s of the first point hold the speed
+    // against that drag, in the idle air of the first point: 400 K above the inlet.
+    let mut state = GasGeneratorState {
+        speed_rad_s: 300.0,
+        lit: true,
+        manifold_kg: spec.manifold_kg,
+        ..GasGeneratorState::at_rest(INLET_K)
+    };
+    let input = GasGeneratorStepInput {
+        fuel_kg_s: 0.03,
+        ..nothing_given()
+    };
+    let report = step_gas_generator(&spec, &mut state, &input, DT_S).unwrap();
+    assert_eq!(report.turbine_torque_nm, 5.0);
+    assert_eq!(state.speed_rad_s, 300.0);
+    assert_eq!(report.gas_k, INLET_K + 400.0);
+}
+
+#[test]
+fn air_that_does_not_rise_at_its_end_holds_its_last_value() {
+    // The air falls to half the idle flow at the last point. A line through the last
+    // two points would be below zero at 2.5 times full speed; the table holds 0.5.
+    let mut spec = small_core();
+    spec.air_fraction = table(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.5)]);
+    let mut state = GasGeneratorState {
+        speed_rad_s: 7500.0,
+        ..at_the_last_point(true)
+    };
+    let input = GasGeneratorStepInput {
+        fuel_kg_s: 0.03,
+        ..nothing_given()
+    };
+    // Half the idle air burns up to 0.06 kg/s, so the 0.03 kg/s burn, 400 K / 0.5 above
+    // the inlet.
+    let report = step_gas_generator(&spec, &mut state, &input, DT_S).unwrap();
+    assert!(report.lit);
+    assert_eq!(report.burnt_fuel_kg_s, 0.03);
+    assert_eq!(report.gas_k, INLET_K + 800.0);
+}

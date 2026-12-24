@@ -99,3 +99,35 @@ fn a_bad_spec_is_refused() {
     spec.sustain_fuel_kg_s = zero;
     assert!(spec.validate().is_err());
 }
+
+#[test]
+fn drag_or_sustaining_fuel_that_does_not_rise_at_its_end_is_refused() {
+    // Above its last point a table goes on along its last segment. Drag or sustaining
+    // fuel that ends flat or falling would let any more torque or fuel speed the rotor
+    // up without end, and a table of one point is flat.
+    let flat_drag = table(&[(0.0, 1.0), (0.5, 15.0), (1.0, 15.0)]);
+    let falling_drag = table(&[(0.0, 1.0), (0.5, 15.0), (1.0, 14.0)]);
+    let flat_fuel = table(&[(0.0, 0.008), (0.5, 0.03), (1.0, 0.03)]);
+    let falling_fuel = table(&[(0.0, 0.008), (0.5, 0.03), (1.0, 0.02)]);
+    refuses("drag_nm.last_slope", |s, _, _| s.drag_nm = flat_drag);
+    refuses("drag_nm.last_slope", |s, _, _| s.drag_nm = falling_drag);
+    refuses("drag_nm.last_slope", |s, _, _| {
+        s.drag_nm = PiecewiseLinear::constant(5.0)
+    });
+    refuses("sustain_fuel_kg_s.last_slope", |s, _, _| {
+        s.sustain_fuel_kg_s = flat_fuel
+    });
+    refuses("sustain_fuel_kg_s.last_slope", |s, _, _| {
+        s.sustain_fuel_kg_s = falling_fuel
+    });
+    refuses("sustain_fuel_kg_s.last_slope", |s, _, _| {
+        s.sustain_fuel_kg_s = PiecewiseLinear::constant(0.03)
+    });
+
+    // The air is not what holds the rotor: its table may end flat or falling.
+    let mut spec = small_core();
+    spec.air_fraction = table(&[(0.0, 0.0), (0.5, 1.0), (1.0, 1.0)]);
+    assert!(spec.validate().is_ok());
+    spec.air_fraction = PiecewiseLinear::constant(1.0);
+    assert!(spec.validate().is_ok());
+}

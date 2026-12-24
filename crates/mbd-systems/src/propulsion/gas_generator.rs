@@ -2,6 +2,8 @@ use mbd_airdata::PiecewiseLinear;
 
 use crate::error::{SystemsError, check_finite, check_non_negative, check_positive};
 
+mod speed_table;
+
 /// Most the gas can stand above the inlet temperature, K: about the rise of the
 /// hottest flame a hydrocarbon fuel makes in air. It is the last guard on the gas
 /// temperature. The air limit of `idle_burn_limit_kg_s` acts before it: that holds
@@ -18,7 +20,15 @@ const POOL_TRACE_S: f64 = 1.0e-6;
 /// temperature probe at the heart of a turbine engine or an auxiliary power unit.
 ///
 /// The three tables are read by speed fraction, the rotor speed over
-/// `full_speed_rad_s`, and hold their end values outside their points.
+/// `full_speed_rad_s`. Below its first point a table holds its first value. Above its
+/// last point it goes on along its last segment where that rises, and holds its last
+/// value where it does not.
+///
+/// The drag and the sustaining fuel must rise over their last segment. That rise is
+/// what holds the rotor above the tables: given more torque or more fuel than the last
+/// point takes, it settles at a higher speed instead of speeding up without end. A
+/// straight line is only a guess at what lies beyond the points, so the tables should
+/// reach the highest speed the rotor is let run at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GasGeneratorSpec {
     /// Moment of inertia of the rotor and all it drives, kg·m².
@@ -59,20 +69,34 @@ pub struct GasGeneratorSpec {
 }
 
 impl GasGeneratorSpec {
-    /// Checks every figure and every table point for its physical range.
+    /// Checks every figure and every table point for its physical range, and that the
+    /// drag and the sustaining fuel rise over their last segment. A refusal for that
+    /// names the table with `.last_slope` after it and gives the slope.
     pub fn validate(&self) -> Result<(), SystemsError> {
         check_positive("gas_generator.inertia_kg_m2", self.inertia_kg_m2)?;
         check_positive("gas_generator.full_speed_rad_s", self.full_speed_rad_s)?;
         check_table("gas_generator.drag_nm", &self.drag_nm, check_non_negative)?;
+        check_positive(
+            "gas_generator.drag_nm.last_slope",
+            speed_table::last_slope(&self.drag_nm),
+        )?;
         check_table(
             "gas_generator.sustain_fuel_kg_s",
             &self.sustain_fuel_kg_s,
             check_positive,
         )?;
+        check_positive(
+            "gas_generator.sustain_fuel_kg_s.last_slope",
+            speed_table::last_slope(&self.sustain_fuel_kg_s),
+        )?;
         check_table(
             "gas_generator.air_fraction",
             &self.air_fraction,
             check_non_negative,
+        )?;
+        check_finite(
+            "gas_generator.air_fraction.last_slope",
+            speed_table::last_slope(&self.air_fraction),
         )?;
         check_positive("gas_generator.idle_rise_k", self.idle_rise_k)?;
         check_positive("gas_generator.idle_fuel_kg_s", self.idle_fuel_kg_s)?;
@@ -163,9 +187,10 @@ pub struct GasGeneratorStepOutput {
 
 /// Advances a gas generator by `dt_s` under the torque, fuel and spark it is given.
 ///
-/// Every table is read at the speed fraction the step starts from. The rotor is
-/// advanced by one explicit Euler step, and the pool and the probe by the exact
-/// exponential of their lags, so that no step however long makes them overshoot.
+/// Every table is read at the speed fraction the step starts from, beyond its points
+/// as [`GasGeneratorSpec`] says. The rotor is advanced by one explicit Euler step, and
+/// the pool and the probe by the exact exponential of their lags, so that no step
+/// however long makes them overshoot.
 ///
 /// Rotor: inertia times angular acceleration is the shaft torque, less the drag
 /// torque, plus the turbine torque. The turbine torque is the drag torque times the
@@ -211,15 +236,15 @@ pub fn step_gas_generator(
     check_positive("gas_generator.dt_s", dt_s)?;
 
     let speed_fraction = state.speed_rad_s / spec.full_speed_rad_s;
-    let air = spec.air_fraction.eval(speed_fraction) + input.ram_fraction;
+    let air = speed_table::read(&spec.air_fraction, speed_fraction) + input.ram_fraction;
     let fuel = split_fuel(spec, state, input.fuel_kg_s, speed_fraction, dt_s);
     let most_kg_s = spec.idle_burn_limit_kg_s * air;
     let flame = burn(spec, state, &fuel, input.spark, most_kg_s, dt_s);
     let burnt_fuel_kg_s = flame.burnt_fuel_kg_s;
     check_finite("gas_generator.burnt_fuel_kg_s", burnt_fuel_kg_s)?;
 
-    let drag_torque_nm = spec.drag_nm.eval(speed_fraction);
-    let sustain_kg_s = spec.sustain_fuel_kg_s.eval(speed_fraction);
+    let drag_torque_nm = speed_table::read(&spec.drag_nm, speed_fraction);
+    let sustain_kg_s = speed_table::read(&spec.sustain_fuel_kg_s, speed_fraction);
     let turbine_torque_nm = turbine_torque(drag_torque_nm, burnt_fuel_kg_s, sustain_kg_s);
     check_finite("gas_generator.turbine_torque_nm", turbine_torque_nm)?;
     let net_nm = input.shaft_torque_nm - drag_torque_nm + turbine_torque_nm;
