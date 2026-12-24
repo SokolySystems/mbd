@@ -104,8 +104,12 @@ impl Case {
     }
 }
 
+/// A battery, one in five of them full: it gives without limit and takes nothing.
 fn battery(dice: &mut Dice) -> SourceTerminal {
-    source(0, dice.between(22.0, 26.0), dice.between(0.01, 0.04))
+    SourceTerminal {
+        accepts_current: !dice.chance(0.2),
+        ..source(0, dice.between(22.0, 26.0), dice.between(0.01, 0.04))
+    }
 }
 
 fn generator(dice: &mut Dice) -> SourceTerminal {
@@ -218,7 +222,11 @@ impl Seen {
         assert!(self.shed > 1000, "{} loads shed", self.shed);
         assert!(self.at_limit > 1000, "{} at their limit", self.at_limit);
         assert!(self.blocked_links > 1000, "{} links", self.blocked_links);
-        assert!(self.blocked_terminals > 5, "{}", self.blocked_terminals);
+        assert!(
+            self.blocked_terminals > 100,
+            "{} terminals",
+            self.blocked_terminals
+        );
     }
 }
 

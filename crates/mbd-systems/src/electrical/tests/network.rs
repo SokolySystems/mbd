@@ -7,6 +7,7 @@ use crate::electrical::{
 use crate::error::SystemsError;
 
 mod laws;
+mod limits;
 mod links;
 mod random;
 mod refusals;
