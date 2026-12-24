@@ -5,6 +5,8 @@
 //! - [`fluid`]: Multi-tank storage, specific-force settling/unporting (`GravitySettled`,
 //!   `UllageSettled`, `HeaderTank`, `BladderOrDiaphragm`, `CapillaryPmd`), lateral slosh modes,
 //!   boil-off, dynamic CG/inertia contributions, and conserved crossfeed/trim transfers.
+//! - [`hydraulic`]: Open-centre circuits with shaft-driven pumps, actuators that take flow, and
+//!   gas-charged accumulators.
 //! - [`propulsion`]: Liquid/monopropellant/bipropellant rockets and RCS, solid motors, power-limited
 //!   electric ion/Hall thrusters, VLEO `AtomicO`-collecting ABEP thrusters, multi-species
 //!   airbreathing engines, and structural/ground plume impingement.
@@ -24,6 +26,8 @@ pub mod electrical;
 pub mod error;
 /// Multi-species tanks, specific-force settling, slosh, boil-off, and CG trim networks.
 pub mod fluid;
+/// Open-centre hydraulic circuits, shaft-driven pumps, actuators, and gas-charged accumulators.
+pub mod hydraulic;
 /// Conserved inter-component crew, sample, and cargo payload mass transfers.
 pub mod payload;
 /// Chemical, solid, electric, ABEP, and airbreathing propulsion plus plume impingement.
@@ -41,6 +45,11 @@ pub use fluid::{
     CgTrimController, FeedAvailability, FeedRegime, FluidNetwork, FluidSpecies, FluidStepOutput,
     SloshModeSpec, TankGeometry, TankId, TankSpec, TankState, TankStepInput, TankStepOutput,
     TransferLineSpec, TransferLineState, step_tank,
+};
+pub use hydraulic::{
+    AccumulatorSpec, AccumulatorState, ActuatorDemand, ActuatorSpec, ActuatorState,
+    HydraulicPumpSpec, OpenCentreInput, OpenCentreOutput, OpenCentreSpec, OpenCentreState,
+    accumulator_pressure_pa, polytropic_pressure_pa, step_accumulator, step_open_centre,
 };
 pub use payload::{drop_payload_mass, transfer_payload_mass};
 pub use propulsion::{
