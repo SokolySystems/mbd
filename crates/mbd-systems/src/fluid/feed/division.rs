@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 
-use super::junction::{Junction, Settled};
+use super::junction::{Junction, Limit, Settled};
 use super::sharing::share_equally;
 use super::{FeedInput, FeedLineOutput, FeedSystemSpec};
 use crate::error::{SystemsError, check_finite, check_non_negative};
@@ -104,9 +104,10 @@ pub(super) fn feed_lines(
     let mut outputs = alloc::vec![nothing; branches.len()];
     for (junction, at) in &settled {
         let given_kg = draw(junction, at, network)?;
-        for line in &junction.lines {
+        let flows_kg_s = junction.flows_kg_s(at, given_kg);
+        for (line, flow_kg_s) in junction.lines.iter().zip(flows_kg_s) {
             if let Some(output) = outputs.get_mut(line.place) {
-                *output = line_output(line, at.pressure_pa, at.share(line, given_kg))?;
+                *output = line_output(line, at.pressure_pa, flow_kg_s)?;
             }
         }
     }
@@ -223,28 +224,50 @@ fn join_groups(
     Ok(())
 }
 
-/// Takes from the tanks of a settled junction what its lines carry in the step, and
-/// returns what the tanks gave, kg.
+/// Takes from the tanks of a settled junction what goes through it in the step, and
+/// returns what they gave, kg.
+fn draw(
+    junction: &Junction<'_>,
+    at: &Settled,
+    network: &mut FluidNetwork,
+) -> Result<f64, SystemsError> {
+    match at.limit {
+        Limit::Lines {
+            wanted_kg,
+            above_pa,
+        } => draw_wanted(junction, at.pressure_pa, above_pa, wanted_kg, network),
+        Limit::Tanks => {
+            let mut given_kg = 0.0;
+            for tank in &junction.tanks {
+                let offer_kg = junction.offer_kg(tank, at.pressure_pa);
+                given_kg += network.withdraw_propellant(tank.tank, offer_kg)?;
+            }
+            Ok(given_kg)
+        }
+    }
+}
+
+/// Takes from the tanks of a junction at `pressure_pa` the `wanted_kg` that its lines
+/// carry in the step, and returns what the tanks gave, kg.
 ///
 /// Each tank gives at least what it would with the junction a hair higher. The rest is
 /// shared equally among the tanks as far as each has more to give where the junction
 /// settled: between tanks whose pumps set the pressure that is no more than rounding,
 /// and for tanks that stand exactly at the junction's pressure it is all they give.
 /// The tank with the most room is asked last, for exactly what is still missing.
-fn draw(
+fn draw_wanted(
     junction: &Junction<'_>,
-    at: &Settled,
+    pressure_pa: f64,
+    above_pa: Option<f64>,
+    wanted_kg: f64,
     network: &mut FluidNetwork,
 ) -> Result<f64, SystemsError> {
     let mut parts = Vec::with_capacity(junction.tanks.len());
     let mut rooms_kg = Vec::with_capacity(junction.tanks.len());
-    let mut need_kg = at.wanted_kg;
+    let mut need_kg = wanted_kg;
     for tank in &junction.tanks {
-        let most_kg = junction.offer_kg(tank, at.pressure_pa);
-        let least_kg = match at.above_pa {
-            Some(above_pa) => junction.offer_kg(tank, above_pa),
-            None => 0.0,
-        };
+        let most_kg = junction.offer_kg(tank, pressure_pa);
+        let least_kg = above_pa.map_or(0.0, |above_pa| junction.offer_kg(tank, above_pa));
         need_kg -= least_kg;
         rooms_kg.push(most_kg - least_kg);
         parts.push(Part {
@@ -256,7 +279,7 @@ fn draw(
     let (fills_kg, last) = share_equally(&rooms_kg, need_kg);
     let mut tally = Tally {
         given_kg: 0.0,
-        left_kg: at.wanted_kg,
+        left_kg: wanted_kg,
     };
     for (place, (part, &fill_kg)) in parts.iter().zip(&fills_kg).enumerate() {
         if Some(place) != last {
@@ -266,18 +289,18 @@ fn draw(
     if let Some(part) = last.and_then(|place| parts.get(place)) {
         tally.take(network, part.tank, tally.left_kg)?;
     }
-    // What rounding or an emptied tank has left open is asked of every tank that feeds.
+    // What rounding has left open is asked of every tank that feeds.
     for part in parts.iter().filter(|part| part.most_kg > 0.0) {
         tally.take(network, part.tank, tally.left_kg)?;
     }
     if tally.left_kg <= 0.0 {
-        return Ok(at.wanted_kg);
+        return Ok(wanted_kg);
     }
     Ok(tally.given_kg)
 }
 
 /// Pressure and flow at the engine end of one line whose junction stands at
-/// `junction_pa` and whose tanks gave `share` of what the line carries there.
+/// `junction_pa` and that gets `delivered_kg_s`.
 ///
 /// A line that delivers less than its engine asks has used up the pressure of its
 /// junction, or its tanks ran dry: either way the engine has drawn its end down to its
@@ -285,7 +308,7 @@ fn draw(
 fn line_output(
     line: &Branch,
     junction_pa: f64,
-    share: f64,
+    delivered_kg_s: f64,
 ) -> Result<FeedLineOutput, SystemsError> {
     if !line.open {
         return Ok(FeedLineOutput {
@@ -293,7 +316,6 @@ fn line_output(
             delivered_kg_s: 0.0,
         });
     }
-    let delivered_kg_s = Junction::carried_kg_s(line, junction_pa) * share;
     let pressure_pa = if delivered_kg_s < line.asked_kg_s {
         line.least_pa
     } else if delivered_kg_s > 0.0 {

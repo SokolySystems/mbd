@@ -3,7 +3,8 @@
 
 use super::books::step_checked;
 use super::{
-    DEAD_V, DT_S, LIVE_V, TANK_A, TANK_B, ask, close, feed, line, mass, network, refusal, system,
+    DEAD_V, DT_S, LIVE_V, TANK_A, TANK_B, ask, close, feed, feed_with, line, mass, network,
+    refusal, system,
 };
 use crate::fluid::{
     FeedDemand, FeedInput, FeedLineOutput, FeedLineSpec, FeedSystemSpec, TankId, step_feed,
@@ -202,4 +203,82 @@ fn a_least_pressure_that_is_no_pressure_is_refused_before_a_tank_is_touched() {
         assert_eq!(refusal(out), "feed_demand.least_inlet_abs_pa");
         assert_eq!(mass(&net, TANK_B), 400.0);
     }
+}
+
+/// The flow at which `boost_pump` on a tank at 100 kPa has fallen to 130 kPa, kg/s:
+/// 100 kPa + 200 kPa * (1 - (q / 2)²) = 130 kPa.
+fn pumped_against_130_kpa() -> f64 {
+    2.0 * (1.0_f64 - 30.0 / 200.0).sqrt()
+}
+
+#[test]
+fn a_line_without_loss_gets_no_more_than_the_pump_gives_at_the_least_pressure() {
+    // Tank A at 100 kPa with its pump on, and an engine that asks 3 kg/s down to
+    // 130 kPa. With a loss of 1 Pa per (kg/s)² the flow q is where 100 kPa + 200 kPa *
+    // (1 - q²/4) - 130 kPa = 1 Pa * q². Without that loss it is hardly more.
+    for loss_pa_per_kg_s2 in [0.0, 1.0] {
+        let mut spec = system();
+        spec.lines[0].loss_pa_per_kg_s2 = loss_pa_per_kg_s2;
+        let mut net = network(&[(TANK_A, 400.0), (TANK_B, 400.0)]);
+        let demands = [ask_down_to(1, 3.0, 130_000.0)];
+        let bus_v = [LIVE_V, DEAD_V];
+        let out = feed_with(&spec, &mut net, &demands, bus_v, [0.0; 2], false).unwrap();
+        let expected_kg_s = (170_000.0 / (50_000.0 + loss_pa_per_kg_s2)).sqrt();
+        let got_kg_s = out[0].delivered_kg_s;
+        assert!(
+            (got_kg_s - expected_kg_s).abs() < 1.0e-10,
+            "{got_kg_s} kg/s delivered of {expected_kg_s}"
+        );
+        assert_eq!(out[0].pressure_pa, 130_000.0);
+        let gone_kg = 400.0 - mass(&net, TANK_A);
+        assert!((gone_kg - got_kg_s * DT_S).abs() < 1.0e-12);
+    }
+}
+
+#[test]
+fn two_pumped_tanks_give_alike_to_lines_without_loss() {
+    // Two such tanks and engines with the crossfeed open: each pump gives its 1.84 kg/s
+    // against the 130 kPa, and each engine gets half of the two.
+    let mut spec = system();
+    for line in &mut spec.lines {
+        line.loss_pa_per_kg_s2 = 0.0;
+    }
+    let mut net = network(&[(TANK_A, 400.0), (TANK_B, 400.0)]);
+    let demands = [1, 2].map(|line| ask_down_to(line, 3.0, 130_000.0));
+    let out = feed_with(&spec, &mut net, &demands, [LIVE_V; 2], [0.0; 2], true).unwrap();
+    for (engine, tank) in out.iter().zip([TANK_A, TANK_B]) {
+        assert!(
+            close(engine.delivered_kg_s, pumped_against_130_kpa()),
+            "{engine:?}"
+        );
+        assert_eq!(engine.pressure_pa, 130_000.0);
+        let from_tank_kg_s = (400.0 - mass(&net, tank)) / DT_S;
+        assert!(
+            (from_tank_kg_s - pumped_against_130_kpa()).abs() < 1.0e-12,
+            "{from_tank_kg_s} kg/s from {tank:?}"
+        );
+    }
+}
+
+#[test]
+fn of_lines_without_loss_the_engine_with_the_lower_least_pressure_goes_first() {
+    // Both engines ask 1.5 kg/s of one pumped tank, one of them down to a pascal less.
+    // The pump gives 1.84 kg/s there: the first gets all it asks and the other the rest.
+    let mut spec = system();
+    spec.lines = vec![free(1, TANK_A), free(2, TANK_A)];
+    let mut net = network(&[(TANK_A, 400.0), (TANK_B, 400.0)]);
+    let demands = [
+        ask_down_to(1, 1.5, 130_000.0),
+        ask_down_to(2, 1.5, 129_999.0),
+    ];
+    let bus_v = [LIVE_V, DEAD_V];
+    let out = feed_with(&spec, &mut net, &demands, bus_v, [0.0; 2], false).unwrap();
+    assert_eq!(out[1].delivered_kg_s, 1.5);
+    assert_eq!(out[1].pressure_pa, 130_000.0);
+    let rest_kg_s = pumped_against_130_kpa() - 1.5;
+    assert!(
+        (out[0].delivered_kg_s - rest_kg_s).abs() < 1.0e-12,
+        "{out:?}"
+    );
+    assert_eq!(out[0].pressure_pa, 130_000.0);
 }

@@ -175,9 +175,12 @@ pub struct FeedInput<'a> {
 /// So an engine gets less than it asks when its junction cannot push that much through
 /// its line, as with a pump switched off, or when the tanks do not hold it. Either way
 /// that engine stands at its least pressure. A line without loss carries all that is
-/// asked at any pressure from that least one up. When such lines ask more than the
-/// others leave, the junction stands at the least pressure of their engines and each
-/// gets the same share of what it asks.
+/// asked at any pressure from that least one up. When the tanks cannot give that much
+/// at the least pressure of such an engine, the junction stands at that pressure: each
+/// tank gives what it does against it and no more, the other lines carry what it pushes
+/// through them, and the lines without loss that end there share the rest, each by what
+/// it asks. With different least pressures on lines without loss the engine with the
+/// lower one is served first; one pascal of difference is enough.
 ///
 /// Every pressure here is absolute, in the tanks, at the junctions and at the engines.
 ///
