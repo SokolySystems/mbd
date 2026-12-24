@@ -83,7 +83,16 @@ pub struct AccumulatorState {
 /// gas rests on its stop and bears on nothing: the oil side is at 0.0 and nothing can
 /// be drawn, whatever the pre-charge. So pressure and oil agree at every fill: there
 /// is pressure where there is oil to draw, and
-/// [`AccumulatorSpec::oil_at_pressure_m3`] gives the oil back from the pressure.
+/// [`AccumulatorSpec::oil_at_pressure_m3`] gives the oil back from the pressure. That
+/// holds for the least oil an `f64` can tell from none: a remainder left by rounding
+/// shows the pre-charge until it is drawn.
+///
+/// The pressure of an empty accumulator is not that of a line which a pump still feeds.
+/// There the pump and the user settle it between them, somewhere below the pre-charge,
+/// at the pressure where the user takes what the pump gives, and no oil enters the
+/// accumulator. A host with a pump beside an accumulator has to find that pressure
+/// itself. If it read this one, a user that takes more than the pump gives would see
+/// zero in one step and, once it had stopped drawing, the pre-charge in the next.
 ///
 /// Oil outside what the accumulator can hold is read as the nearest it can hold, and a
 /// specification that [`AccumulatorSpec::validate`] refuses gives 0.0.

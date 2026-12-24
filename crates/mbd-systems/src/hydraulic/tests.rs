@@ -164,9 +164,13 @@ fn light_or_helping_load_leaves_the_circuit_at_its_idle_pressure() {
 
     // Pumps that hold less than the idle pressure give what they hold: a leak of
     // 1.0e-9 m³/s per Pa takes all of 4.0e-4 m³/s at 0.4 MPa.
+    // Nothing is left to move even an actuator without a load.
     let weak = [pump(1.0e-9)];
+    let mut positions = [at(0.5)];
     let out = step(&weak, &actuators, &mut positions, &[extend(1, 0.0)]);
     assert!(close(out.pressure_pa, 4.0e5));
+    assert!(out.pump_flow_m3_s[0] < 1.0e-18);
+    assert!((positions[0].position - 0.5).abs() < 1.0e-15);
 }
 
 #[test]

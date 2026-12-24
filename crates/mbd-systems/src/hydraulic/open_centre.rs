@@ -210,13 +210,16 @@ impl Selected {
 /// less than the pressure it idles at: a load that is light, or that helps the motion,
 /// still leaves the fluid its way through the lines to the reservoir. When none can
 /// move, the pressure is the most the circuit can reach, and the pumps discharge over
-/// the relief valve.
+/// the relief valve. Pumps too slow or too worn to hold the idle pressure lose all they
+/// displace to their own leaks at the pressure they do reach: they move no actuator, not
+/// even one without a load.
 ///
 /// The volume the pumps deliver in the step at that pressure is shared equally among
 /// the actuators that can move. One that reaches the end of its stroke on less than
 /// its share leaves the rest to those still moving, so the travel of an actuator does
-/// not depend on the order of `actuators`. What is left when all have reached their
-/// ends returns to the reservoir. An actuator that is not asked to move holds its
+/// not depend on the order of `actuators`, but for the rounding of the last bit where
+/// three or more share. What is left when all have reached their ends returns to the
+/// reservoir. An actuator that is not asked to move holds its
 /// position.
 ///
 /// An actuator returns as much fluid as it takes, so the reservoir changes by the leak
