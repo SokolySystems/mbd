@@ -6,6 +6,7 @@
 //! for the vehicle to judge.
 
 mod division;
+mod junction;
 mod pumps;
 mod sharing;
 
@@ -29,7 +30,8 @@ pub struct FeedLineSpec {
 }
 
 /// A valve that joins two lines upstream of their shut-off valves, so that the tank of
-/// either can feed the engines of both. See [`step_feed`] for how the flow divides.
+/// either can feed the engines of both. Open, it loses no pressure. See [`step_feed`]
+/// for how the flow divides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CrossfeedSpec {
     /// One of the two lines joined.
@@ -139,29 +141,33 @@ pub struct FeedInput<'a> {
 
 /// Feeds every line for `input.dt_s` and takes what is delivered out of the tanks.
 ///
-/// Lines that draw from the same tank share its fuel, and so do lines joined by an open
-/// crossfeed: all lines that share fuel in this way form one group. For each group, in
-/// the order of its first line:
+/// Lines that draw from the same tank meet at that tank, and an open crossfeed joins its
+/// two lines without loss. All lines that share fuel in this way hang on one junction,
+/// which has one pressure. For each junction:
 ///
-/// 1. What the group asks is the sum of the demands behind open shut-off valves.
-/// 2. Its tanks that can feed (usable fuel over a covered outlet when the step begins)
-///    are ranked by their pressure at no flow, which is the tank pressure plus the best
-///    pump head there. The highest is asked for everything. Tanks at exactly the same
-///    pressure share equally, and what one of them does not hold comes in equal shares
-///    from the others at that pressure. What they do not hold together is asked of the
-///    tanks at the next pressure.
-/// 3. Every line of the group receives the same share of its demand: all of it while
-///    the tanks give all that was asked.
+/// 1. What its lines ask is the sum of the demands behind open shut-off valves.
+/// 2. Each of its tanks that can feed (usable fuel over a covered outlet when the step
+///    begins) pushes with the tank pressure plus the best head of the pumps in it at the
+///    flow the tank gives. The junction takes the highest pressure at which its tanks
+///    together give what the lines ask:
+///    - a tank that stands below that pressure even at no flow gives nothing. A check
+///      valve at every tank is assumed, so no fuel flows back into a tank;
+///    - a tank whose best pump head falls with the flow gives the flow at which it has
+///      fallen to that pressure;
+///    - tanks that stand at exactly that pressure whatever they give (no pump running,
+///      or a head that does not fall with the flow) share equally what the others
+///      leave, and what one of them does not hold comes in equal shares from the rest.
+/// 3. A tank gives no more than it holds. When the tanks of a junction together hold
+///    less than its lines ask, every line receives the same share of its demand, and
+///    the junction has the highest pressure at which the tanks give all they hold.
 ///
-/// Fuel leaves the tanks through [`FluidNetwork::withdraw_propellant`] alone, so the
-/// tank masses fall by exactly what the lines deliver.
+/// Fuel leaves the tanks through [`FluidNetwork::withdraw_propellant`] alone, and the
+/// lines deliver what the tanks gave. Every junction settles before any tank is touched.
 ///
-/// The pressure of a group is the best of the pressures of its tanks that can feed,
-/// each being the tank pressure plus the best head of the pumps in that tank at the
-/// flow the tank gives. A line's pressure at the engine is the pressure of its group
-/// less `loss_pa_per_kg_s2` times the square of the flow it delivers, and never below
-/// zero. Behind a closed shut-off valve, or with no tank that can feed, both the
-/// pressure and the flow are zero. A step of no duration delivers nothing.
+/// A line's pressure at the engine is the pressure of its junction less
+/// `loss_pa_per_kg_s2` times the square of the flow it delivers, and never below zero.
+/// Behind a closed shut-off valve, or with no tank that can feed, both the pressure and
+/// the flow are zero. A step of no duration delivers nothing.
 ///
 /// Outputs are in the order of [`FeedSystemSpec::lines`].
 pub fn step_feed(

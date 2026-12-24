@@ -48,6 +48,21 @@ impl BoostPumpSpec {
         (self.shutoff_pa * (1.0 - ratio * ratio)).max(0.0)
     }
 
+    /// Most flow at which the pump still adds `head_pa` with `bus_v` at its terminals,
+    /// kg/s: [`Self::head_pa`] read the other way. None if the pump does not run or
+    /// never adds that much.
+    pub(super) fn flow_at_head_kg_s(&self, bus_v: f64, head_pa: f64) -> f64 {
+        if !self.runs(bus_v) || self.shutoff_pa <= 0.0 {
+            return 0.0;
+        }
+        let spare = 1.0 - head_pa / self.shutoff_pa;
+        if spare > 0.0 {
+            self.rated_kg_s * libm::sqrt(spare)
+        } else {
+            0.0
+        }
+    }
+
     /// Current the pump draws with `bus_v` at its terminals, A.
     pub fn current_a(&self, bus_v: f64) -> f64 {
         if self.runs(bus_v) { self.draw_a } else { 0.0 }

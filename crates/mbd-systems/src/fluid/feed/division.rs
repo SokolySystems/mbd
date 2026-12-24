@@ -1,8 +1,9 @@
-//! How the lines of a feed divide what their engines ask among the tanks, and what
-//! pressure that leaves at each engine. The rule is stated on `step_feed`.
+//! Which lines share fuel, what their tanks give them in a step, and what that leaves at
+//! each engine. The rule is stated on `step_feed`.
 
 use alloc::vec::Vec;
 
+use super::junction::{Junction, Settled};
 use super::sharing::share_equally;
 use super::{FeedInput, FeedLineOutput, FeedSystemSpec};
 use crate::error::{SystemsError, check_finite, check_non_negative};
@@ -10,40 +11,66 @@ use crate::fluid::{FluidNetwork, TankId};
 
 /// A tank as the feed sees it during one step.
 #[derive(Clone, Copy)]
-struct Source {
-    tank: TankId,
+pub(super) struct Source {
+    pub(super) tank: TankId,
     /// Pressure in the tank, Pa.
-    head_pa: f64,
-    /// Tank pressure plus the best pump head at no flow, Pa.
-    static_pa: f64,
-    /// Whether the tank had usable fuel over a covered outlet when the step began.
-    can_feed: bool,
-    /// Fuel taken from the tank in this step, kg.
-    drawn_kg: f64,
+    pub(super) tank_pa: f64,
+    /// Tank pressure plus the pump head that does not fall with the flow, Pa. With its
+    /// junction at or below this the tank gives all the fuel it has.
+    pub(super) floor_pa: f64,
+    /// Tank pressure plus the best pump head at no flow, Pa. With its junction above
+    /// this the tank gives nothing.
+    pub(super) static_pa: f64,
+    /// Usable fuel over a covered outlet when the step began, kg.
+    pub(super) usable_kg: f64,
 }
 
 /// A line as the feed sees it during one step.
 #[derive(Clone, Copy)]
-struct Branch {
+pub(super) struct Branch {
+    /// Place of the line in the arrangement and in the outputs.
+    pub(super) place: usize,
     /// Index of the line's tank among the sources.
-    source: usize,
+    pub(super) source: usize,
     /// Smallest index among the lines that share fuel with this one.
-    group: usize,
-    loss_pa_per_kg_s2: f64,
+    pub(super) group: usize,
+    pub(super) loss_pa_per_kg_s2: f64,
     /// Flow asked, kg/s; zero behind a closed shut-off valve.
-    asked_kg_s: f64,
+    pub(super) asked_kg_s: f64,
     /// Whether the shut-off valve is open.
-    open: bool,
-    /// Share of what was asked that the tanks gave, 0 to 1.
-    fraction: f64,
+    pub(super) open: bool,
 }
 
-/// A tank that can feed a group of joined lines.
-#[derive(Clone, Copy)]
-struct Offer {
-    /// Index of the tank among the sources.
-    source: usize,
-    static_pa: f64,
+/// What one tank of a settled junction is to give in the step.
+struct Part {
+    tank: TankId,
+    /// What it gives with the junction a hair higher, kg: it gives at least this.
+    least_kg: f64,
+    /// What it gives with the junction where it settled, kg.
+    most_kg: f64,
+}
+
+/// What the tanks of a junction have given and what is still missing, kg.
+struct Tally {
+    given_kg: f64,
+    left_kg: f64,
+}
+
+impl Tally {
+    /// Takes up to `wanted_kg` out of `tank`.
+    fn take(
+        &mut self,
+        network: &mut FluidNetwork,
+        tank: TankId,
+        wanted_kg: f64,
+    ) -> Result<(), SystemsError> {
+        if wanted_kg > 0.0 {
+            let got_kg = network.withdraw_propellant(tank, wanted_kg)?;
+            self.given_kg += got_kg;
+            self.left_kg -= got_kg;
+        }
+        Ok(())
+    }
 }
 
 /// Feeds every line of a validated arrangement for one step; outputs in line order.
@@ -52,38 +79,32 @@ pub(super) fn feed_lines(
     network: &mut FluidNetwork,
     input: &FeedInput<'_>,
 ) -> Result<Vec<FeedLineOutput>, SystemsError> {
-    let mut sources = gather_sources(spec, network, input)?;
+    let sources = gather_sources(spec, network, input)?;
     let mut branches = gather_branches(spec, &sources, input)?;
     join_groups(spec, input, &mut branches)?;
+    // Every junction settles before any tank is touched.
+    let mut settled = Vec::new();
     for leader in 0..branches.len() {
-        draw_group(leader, &mut branches, &mut sources, network, input.dt_s)?;
+        let junction = Junction::of_group(spec, input, &branches, &sources, leader);
+        if !junction.lines.is_empty() {
+            let at = junction.settle()?;
+            settled.push((junction, at));
+        }
     }
-    let mut outputs = Vec::with_capacity(branches.len());
-    for branch in &branches {
-        outputs.push(branch_output(spec, input, branch, &branches, &sources)?);
+    let nothing = FeedLineOutput {
+        pressure_pa: 0.0,
+        delivered_kg_s: 0.0,
+    };
+    let mut outputs = alloc::vec![nothing; branches.len()];
+    for (junction, at) in &settled {
+        let share = draw(junction, at, network)?;
+        for line in &junction.lines {
+            if let Some(output) = outputs.get_mut(line.place) {
+                *output = line_output(line, at.pressure_pa, share)?;
+            }
+        }
     }
     Ok(outputs)
-}
-
-/// Best head of the pumps standing in `tank` at `flow_kg_s`, Pa.
-fn best_pump_head_pa(
-    spec: &FeedSystemSpec,
-    input: &FeedInput<'_>,
-    tank: TankId,
-    flow_kg_s: f64,
-) -> f64 {
-    let mut best_pa = 0.0_f64;
-    for (pump, &bus_v) in spec.boost_pumps.iter().zip(input.boost_bus_v) {
-        if pump.tank == tank {
-            best_pa = best_pa.max(pump.head_pa(bus_v, flow_kg_s));
-        }
-    }
-    for (pump, &motive_kg_s) in spec.jet_pumps.iter().zip(input.jet_motive_kg_s) {
-        if pump.tank == tank {
-            best_pa = best_pa.max(pump.head_pa(motive_kg_s));
-        }
-    }
-    best_pa
 }
 
 /// The tanks the lines draw from, each once, in the order of the lines.
@@ -98,14 +119,26 @@ fn gather_sources(
             continue;
         }
         let tank_pa = network.tank_state(line.tank)?.pressure_pa;
-        let head_pa = check_non_negative("feed.tank_pressure_pa", tank_pa)?;
-        let pump_pa = best_pump_head_pa(spec, input, line.tank, 0.0);
+        let tank_pa = check_non_negative("feed.tank_pressure_pa", tank_pa)?;
+        // A jet pump adds the same at any flow; a boost pump adds most at no flow.
+        let mut steady_pa = 0.0_f64;
+        for (pump, &motive_kg_s) in spec.jet_pumps.iter().zip(input.jet_motive_kg_s) {
+            if pump.tank == line.tank {
+                steady_pa = steady_pa.max(pump.head_pa(motive_kg_s));
+            }
+        }
+        let mut best_pa = steady_pa;
+        for (pump, &bus_v) in spec.boost_pumps.iter().zip(input.boost_bus_v) {
+            if pump.tank == line.tank {
+                best_pa = best_pa.max(pump.head_pa(bus_v, 0.0));
+            }
+        }
         sources.push(Source {
             tank: line.tank,
-            head_pa,
-            static_pa: check_finite("feed.pressure_pa", head_pa + pump_pa)?,
-            can_feed: network.usable_propellant_kg(line.tank)? > 0.0,
-            drawn_kg: 0.0,
+            tank_pa,
+            floor_pa: check_finite("feed.pressure_pa", tank_pa + steady_pa)?,
+            static_pa: check_finite("feed.pressure_pa", tank_pa + best_pa)?,
+            usable_kg: network.usable_propellant_kg(line.tank)?,
         });
     }
     Ok(sources)
@@ -118,7 +151,7 @@ fn gather_branches(
     input: &FeedInput<'_>,
 ) -> Result<Vec<Branch>, SystemsError> {
     let mut branches = Vec::with_capacity(spec.lines.len());
-    for (index, line) in spec.lines.iter().enumerate() {
+    for (place, line) in spec.lines.iter().enumerate() {
         let source = sources
             .iter()
             .position(|source| source.tank == line.tank)
@@ -128,17 +161,18 @@ fn gather_branches(
             })?;
         let demand = input.demands.iter().find(|demand| demand.line == line.id);
         let open = demand.is_some_and(|demand| demand.shutoff_open);
+        // A step of no duration moves nothing, so nothing is asked in it.
         let asked_kg_s = match demand {
-            Some(demand) if demand.shutoff_open => demand.kg_s,
+            Some(demand) if demand.shutoff_open && input.dt_s > 0.0 => demand.kg_s,
             _ => 0.0,
         };
         branches.push(Branch {
+            place,
             source,
-            group: index,
+            group: place,
             loss_pa_per_kg_s2: line.loss_pa_per_kg_s2,
             asked_kg_s,
             open,
-            fraction: 0.0,
         });
     }
     Ok(branches)
@@ -181,133 +215,77 @@ fn join_groups(
     Ok(())
 }
 
-/// Takes up to `wanted_kg` from tanks that stand at one pressure: in equal shares, and
-/// what one of them does not hold comes in equal shares from the others. Returns what
-/// is then still missing, kg.
-fn draw_level(
-    level: &[Offer],
-    wanted_kg: f64,
-    sources: &mut [Source],
+/// Takes from the tanks of a settled junction what they are to give in the step, and
+/// returns the share of what the lines ask that the tanks gave: 1 unless they hold less.
+///
+/// Each tank gives at least what it would with the junction a hair higher. The rest is
+/// shared equally among the tanks as far as each has more to give where the junction
+/// settled: between tanks whose pumps set the pressure that is no more than rounding,
+/// and for tanks that stand exactly at the junction's pressure it is all they give.
+/// The tank with the most room is asked last, for exactly what is still missing.
+fn draw(
+    junction: &Junction<'_>,
+    at: &Settled,
     network: &mut FluidNetwork,
 ) -> Result<f64, SystemsError> {
-    let mut held_kg = Vec::with_capacity(level.len());
-    for offer in level {
-        let tank = sources.get(offer.source).map(|source| source.tank);
-        held_kg.push(match tank {
-            Some(tank) => network.usable_propellant_kg(tank)?,
+    let mut parts = Vec::with_capacity(junction.tanks.len());
+    let mut rooms_kg = Vec::with_capacity(junction.tanks.len());
+    let mut need_kg = at.wanted_kg;
+    for tank in &junction.tanks {
+        let most_kg = junction.offer_kg(tank, at.pressure_pa);
+        let least_kg = match at.above_pa {
+            Some(above_pa) => junction.offer_kg(tank, above_pa),
             None => 0.0,
+        };
+        need_kg -= least_kg;
+        rooms_kg.push(most_kg - least_kg);
+        parts.push(Part {
+            tank: tank.tank,
+            least_kg,
+            most_kg,
         });
     }
-    let (shares_kg, last) = share_equally(&held_kg, wanted_kg);
-    let mut left_kg = wanted_kg;
-    for (place, (offer, &share_kg)) in level.iter().zip(&shares_kg).enumerate() {
+    let (fills_kg, last) = share_equally(&rooms_kg, need_kg);
+    let mut tally = Tally {
+        given_kg: 0.0,
+        left_kg: at.wanted_kg,
+    };
+    for (place, (part, &fill_kg)) in parts.iter().zip(&fills_kg).enumerate() {
         if Some(place) != last {
-            left_kg -= draw_tank(offer, share_kg, sources, network)?;
+            tally.take(network, part.tank, part.least_kg + fill_kg)?;
         }
     }
-    // The tank with the most fuel is asked last, for all that is still missing.
-    if let Some(offer) = last.and_then(|place| level.get(place)) {
-        left_kg -= draw_tank(offer, left_kg.max(0.0), sources, network)?;
+    if let Some(part) = last.and_then(|place| parts.get(place)) {
+        tally.take(network, part.tank, tally.left_kg)?;
     }
-    Ok(left_kg)
+    // What rounding or an emptied tank has left open is asked of every tank that feeds.
+    for part in parts.iter().filter(|part| part.most_kg > 0.0) {
+        tally.take(network, part.tank, tally.left_kg)?;
+    }
+    let asked_kg = junction.asked_kg();
+    if tally.left_kg <= 0.0 && at.wanted_kg >= asked_kg {
+        return Ok(1.0);
+    }
+    Ok((tally.given_kg / asked_kg).clamp(0.0, 1.0))
 }
 
-/// Takes up to `wanted_kg` from the tank of `offer`; returns what it gave, kg.
-fn draw_tank(
-    offer: &Offer,
-    wanted_kg: f64,
-    sources: &mut [Source],
-    network: &mut FluidNetwork,
-) -> Result<f64, SystemsError> {
-    let Some(source) = sources.get_mut(offer.source) else {
-        return Ok(0.0);
-    };
-    let got_kg = network.withdraw_propellant(source.tank, wanted_kg)?;
-    source.drawn_kg += got_kg;
-    Ok(got_kg)
-}
-
-/// Takes from the tanks what the lines of the group led by line `leader` ask in `dt_s`.
-fn draw_group(
-    leader: usize,
-    branches: &mut [Branch],
-    sources: &mut [Source],
-    network: &mut FluidNetwork,
-    dt_s: f64,
-) -> Result<(), SystemsError> {
-    let mut asked_kg_s = 0.0;
-    let mut offers: Vec<Offer> = Vec::new();
-    for branch in branches.iter().filter(|branch| branch.group == leader) {
-        asked_kg_s += branch.asked_kg_s;
-        if offers.iter().any(|offer| offer.source == branch.source) {
-            continue;
-        }
-        if let Some(source) = sources.get(branch.source)
-            && source.can_feed
-        {
-            offers.push(Offer {
-                source: branch.source,
-                static_pa: source.static_pa,
-            });
-        }
-    }
-    let wanted_kg = asked_kg_s * dt_s;
-    if wanted_kg <= 0.0 {
-        return Ok(());
-    }
-    // Highest pressure first; what its tanks do not hold is asked of the next pressure.
-    offers.sort_by(|a, b| b.static_pa.total_cmp(&a.static_pa));
-    let mut left_kg = wanted_kg;
-    for level in offers.chunk_by(|a, b| a.static_pa == b.static_pa) {
-        if left_kg <= 0.0 {
-            break;
-        }
-        left_kg = draw_level(level, left_kg, sources, network)?;
-    }
-    let fraction = if left_kg <= 0.0 {
-        1.0
-    } else {
-        ((wanted_kg - left_kg) / wanted_kg).clamp(0.0, 1.0)
-    };
-    for branch in branches.iter_mut().filter(|branch| branch.group == leader) {
-        branch.fraction = fraction;
-    }
-    Ok(())
-}
-
-/// Pressure and flow at the engine end of one line, once every group has drawn.
-fn branch_output(
-    spec: &FeedSystemSpec,
-    input: &FeedInput<'_>,
-    branch: &Branch,
-    branches: &[Branch],
-    sources: &[Source],
+/// Pressure and flow at the engine end of one line whose junction stands at
+/// `junction_pa` and whose tanks gave `share` of what was asked of them.
+fn line_output(
+    line: &Branch,
+    junction_pa: f64,
+    share: f64,
 ) -> Result<FeedLineOutput, SystemsError> {
-    if !branch.open {
+    if !line.open {
         return Ok(FeedLineOutput {
             pressure_pa: 0.0,
             delivered_kg_s: 0.0,
         });
     }
-    let mut group_pa = 0.0_f64;
-    for (index, source) in sources.iter().enumerate() {
-        let joined = branches
-            .iter()
-            .any(|other| other.group == branch.group && other.source == index);
-        if joined && source.can_feed {
-            let flow_kg_s = if input.dt_s > 0.0 {
-                source.drawn_kg / input.dt_s
-            } else {
-                0.0
-            };
-            let pump_pa = best_pump_head_pa(spec, input, source.tank, flow_kg_s);
-            group_pa = group_pa.max(source.head_pa + pump_pa);
-        }
-    }
-    let delivered_kg_s = branch.asked_kg_s * branch.fraction;
-    let loss_pa = branch.loss_pa_per_kg_s2 * delivered_kg_s * delivered_kg_s;
+    let delivered_kg_s = line.asked_kg_s * share;
+    let loss_pa = line.loss_pa_per_kg_s2 * delivered_kg_s * delivered_kg_s;
     Ok(FeedLineOutput {
-        pressure_pa: check_finite("feed.pressure_pa", (group_pa - loss_pa).max(0.0))?,
+        pressure_pa: check_finite("feed.pressure_pa", (junction_pa - loss_pa).max(0.0))?,
         delivered_kg_s: check_finite("feed.delivered_kg_s", delivered_kg_s)?,
     })
 }

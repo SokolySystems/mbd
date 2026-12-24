@@ -5,8 +5,8 @@ use mbd_core::PowerRailState;
 
 use super::books::step_checked;
 use super::{
-    DEAD_V, DT_S, LIVE_V, NOTHING, TANK_A, TANK_B, TANK_C, ask, boost_pump, close, feed_with, line,
-    mass, network, system,
+    DEAD_V, DT_S, LIVE_V, NOTHING, TANK_A, TANK_B, TANK_C, ask, boost_pump, close, feed, feed_with,
+    line, mass, network, system,
 };
 use crate::fluid::{CrossfeedSpec, FeedInput, FeedSystemSpec, TransferLineSpec, TransferLineState};
 
@@ -121,6 +121,115 @@ fn trickle_into_an_empty_tank_does_not_hold_back_the_full_one() {
         let left_kg = mass(&net, TANK_A) + mass(&net, TANK_B);
         assert!((left_kg - 310.01).abs() < 1.0e-9, "{left_kg} kg left");
     }
+}
+
+#[test]
+fn pascal_between_two_pumped_tanks_barely_moves_the_division() {
+    // Both pumps run, the crossfeed is open, tank A stands at 100 000 Pa and tank B at
+    // 99 999 Pa.
+    for each_kg_s in [0.25, 0.5, 1.0] {
+        let mut net = network(&[(TANK_A, 400.0), (TANK_B, 400.0)]);
+        net.tank_state_mut(TANK_B).unwrap().pressure_pa = 99_999.0;
+        let asks = [ask(1, each_kg_s), ask(2, each_kg_s)];
+        let out = feed(&mut net, &asks, [LIVE_V; 2], true).unwrap();
+
+        // Both tanks feed one junction, so with flows a from A and b from B
+        // 100 000 + 200 000 (1 - a²/4) = 99 999 + 200 000 (1 - b²/4): a² - b² is
+        // 1 / 50 000, and a + b is what the engines ask.
+        let apart_kg_s = 1.0 / (50_000.0 * 2.0 * each_kg_s);
+        let from_a_kg_s = each_kg_s + apart_kg_s / 2.0;
+        let from_b_kg_s = each_kg_s - apart_kg_s / 2.0;
+        let junction_pa = 100_000.0 + 200_000.0 * (1.0 - from_a_kg_s * from_a_kg_s / 4.0);
+        let loss_pa = 80_000.0 * each_kg_s * each_kg_s;
+        // With the tanks at one pressure each would give half: 300 kPa - 50 kPa * each².
+        let level_pa = 300_000.0 - 50_000.0 * each_kg_s * each_kg_s;
+        for engine in &out {
+            assert_eq!(engine.delivered_kg_s, each_kg_s);
+            let shown_pa = engine.pressure_pa;
+            assert!(close(shown_pa, junction_pa - loss_pa), "{shown_pa} Pa");
+            assert!((shown_pa + loss_pa - level_pa).abs() < 1.0, "{shown_pa} Pa");
+        }
+        // A tank mass near 400 kg holds thirteen places, so twelve can be asked.
+        let from_a_kg = 400.0 - mass(&net, TANK_A);
+        let from_b_kg = 400.0 - mass(&net, TANK_B);
+        assert!(
+            (from_a_kg - from_a_kg_s * DT_S).abs() < 1.0e-12,
+            "{from_a_kg} kg from A"
+        );
+        assert!(
+            (from_b_kg - from_b_kg_s * DT_S).abs() < 1.0e-12,
+            "{from_b_kg} kg from B"
+        );
+    }
+}
+
+#[test]
+fn pumped_tank_and_a_higher_tank_without_pump_meet_on_the_pump_curve() {
+    // Tank A at 100 kPa with its pump running reaches 300 kPa at no flow. Tank B has no
+    // pump and stands at 250 kPa. The crossfeed is open.
+    let mut net = network(&[(TANK_A, 400.0), (TANK_B, 400.0)]);
+    net.tank_state_mut(TANK_B).unwrap().pressure_pa = 250_000.0;
+
+    // 0.5 kg/s asked: A alone holds 100 kPa + 200 kPa * (1 - (0.5 / 2)²) = 287.5 kPa,
+    // above B, which gives nothing. Each line loses 80 kPa * 0.25² = 5 kPa.
+    let out = feed(
+        &mut net,
+        &[ask(1, 0.25), ask(2, 0.25)],
+        [LIVE_V, DEAD_V],
+        true,
+    )
+    .unwrap();
+    assert!(
+        close(out[0].pressure_pa, 282_500.0),
+        "{} Pa",
+        out[0].pressure_pa
+    );
+    assert!(
+        close(out[1].pressure_pa, 282_500.0),
+        "{} Pa",
+        out[1].pressure_pa
+    );
+    assert!(close(mass(&net, TANK_A), 399.75));
+    assert_eq!(mass(&net, TANK_B), 400.0);
+
+    // 2 kg/s asked: A's pump has fallen to B's 250 kPa at 1 kg/s, since 100 kPa +
+    // 200 kPa * (1 - (1 / 2)²) = 250 kPa, and B gives the other 1 kg/s at its pressure.
+    // Each line loses 80 kPa * 1² = 80 kPa.
+    let out = feed(
+        &mut net,
+        &[ask(1, 1.0), ask(2, 1.0)],
+        [LIVE_V, DEAD_V],
+        true,
+    )
+    .unwrap();
+    assert_eq!(out[0].pressure_pa, 170_000.0);
+    assert_eq!(out[1].pressure_pa, 170_000.0);
+    assert!((mass(&net, TANK_A) - 399.25).abs() < 1.0e-12);
+    assert!((mass(&net, TANK_B) - 399.5).abs() < 1.0e-12);
+}
+
+#[test]
+fn tank_that_runs_dry_within_the_step_does_not_set_the_pressure() {
+    // Tank A holds 0.01 kg behind a running pump, tank B is full and its pump is dead.
+    let mut net = network(&[(TANK_A, 0.01), (TANK_B, 400.0)]);
+    let out = feed(
+        &mut net,
+        &[ask(1, 0.5), ask(2, 0.5)],
+        [LIVE_V, DEAD_V],
+        true,
+    )
+    .unwrap();
+    // A gives its 0.01 kg, B the other 0.49 kg, and the junction stands at B's 100 kPa.
+    for engine in &out {
+        assert_eq!(engine.delivered_kg_s, 0.5);
+        assert!(
+            close(engine.pressure_pa, 80_000.0),
+            "{} Pa",
+            engine.pressure_pa
+        );
+    }
+    assert_eq!(mass(&net, TANK_A), 0.0);
+    assert!(close(mass(&net, TANK_B), 399.51));
 }
 
 #[test]
