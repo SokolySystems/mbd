@@ -10,6 +10,8 @@ use super::{
 };
 use crate::error::SystemsError;
 
+mod feed;
+
 fn make_two_node_tree() -> (ComponentTree, ComponentId, ComponentId) {
     let root = ComponentId(0);
     let tree = ComponentTree::new([
