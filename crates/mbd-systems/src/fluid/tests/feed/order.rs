@@ -101,8 +101,9 @@ fn line_bits(case: &Case, spec: &FeedSystemSpec, out: &[FeedLineOutput]) -> Vec<
     for id in 1..=4 {
         let place = spec.lines.iter().position(|line| line.id == id).unwrap();
         let (pressure_pa, got_kg_s) = (out[place].pressure_pa, out[place].delivered_kg_s);
-        // No engine gets more than it asks, and one that gets less stands at its least
-        // pressure. One that gets fuel is not below it.
+        // No engine gets more than it asks. One that gets less stands at its least
+        // pressure, or below it where its junction does, and then it gets nothing: one
+        // that gets fuel is not below it.
         let asked_kg_s = case.asked_kg_s[usize::from(id) - 1];
         let least_pa = case.least_abs_pa[usize::from(id) - 1];
         assert!(
@@ -114,7 +115,7 @@ fn line_bits(case: &Case, spec: &FeedSystemSpec, out: &[FeedLineOutput]) -> Vec<
             "line {id}: {pressure_pa} Pa"
         );
         assert!(
-            got_kg_s == asked_kg_s || pressure_pa == least_pa,
+            got_kg_s == asked_kg_s || pressure_pa <= least_pa,
             "line {id}: {:?}",
             out[place]
         );

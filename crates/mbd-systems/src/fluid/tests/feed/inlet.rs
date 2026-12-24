@@ -86,12 +86,13 @@ fn fuel_is_pushed_against_the_least_pressure_at_the_engine() {
 #[test]
 fn a_least_pressure_above_the_tanks_gives_no_flow_and_none_backward() {
     // 100 kPa in the tanks and an engine that does not go below 130 kPa: nothing
-    // comes, and nothing goes back. The other engine on the junction gets its fuel.
+    // comes, and nothing goes back: it stands at the 100 kPa of the junction. The other
+    // engine on the junction gets its fuel.
     let demands = [ask_down_to(1, 0.5, 130_000.0), ask(2, 0.5)];
     let mut net = network(&[(TANK_A, 400.0), (TANK_B, 400.0)]);
     let out = feed(&mut net, &demands, [DEAD_V; 2], true).unwrap();
     assert_eq!(out[0].delivered_kg_s, 0.0);
-    assert_eq!(out[0].pressure_pa, 130_000.0);
+    assert_eq!(out[0].pressure_pa, 100_000.0);
     assert_eq!(out[1].delivered_kg_s, 0.5);
     assert!(close(out[1].pressure_pa, 80_000.0));
     let left_kg = mass(&net, TANK_A) + mass(&net, TANK_B);
@@ -100,7 +101,7 @@ fn a_least_pressure_above_the_tanks_gives_no_flow_and_none_backward() {
     // A line without loss is no way back either.
     let (out, left_kg) = from_one_tank(vec![free(1, TANK_A)], &demands[..1], 400.0);
     assert_eq!(out[0].delivered_kg_s, 0.0);
-    assert_eq!(out[0].pressure_pa, 130_000.0);
+    assert_eq!(out[0].pressure_pa, 100_000.0);
     assert_eq!(left_kg, 400.0);
 
     // The pump lifts the junction above it, and the fuel comes: the flow q with
@@ -176,7 +177,8 @@ fn a_line_with_loss_goes_first_where_one_without_holds_the_junction() {
     assert!(left_kg.abs() < 1.0e-15);
 
     // With 0.4 kg line 1 can carry more than there is: the junction falls below the
-    // 80 kPa, and line 2 gets nothing. 0.8 kg/s are pushed by 80 kPa * 0.8² = 51.2 kPa.
+    // 80 kPa, and line 2 gets nothing. 0.8 kg/s are pushed by 80 kPa * 0.8² = 51.2 kPa,
+    // and that is all the pressure there is at line 2.
     let (out, _) = from_one_tank(lines, &demands, 0.4);
     assert!(
         close(out[0].delivered_kg_s, 0.8),
@@ -184,7 +186,7 @@ fn a_line_with_loss_goes_first_where_one_without_holds_the_junction() {
         out[0].delivered_kg_s
     );
     assert_eq!(out[1].delivered_kg_s, 0.0);
-    assert_eq!(out[1].pressure_pa, 80_000.0);
+    assert!(close(out[1].pressure_pa, 51_200.0), "{:?}", out[1]);
 }
 
 #[test]
@@ -281,4 +283,60 @@ fn of_lines_without_loss_the_engine_with_the_lower_least_pressure_goes_first() {
         "{out:?}"
     );
     assert_eq!(out[0].pressure_pa, 130_000.0);
+}
+
+#[test]
+fn a_starved_engine_is_shown_no_more_than_its_junction_has() {
+    // Tanks open to the thin air of 40 000 ft, 19 kPa, and an engine that draws its end
+    // down to 35 kPa. With the pumps off nothing pushes fuel to it, and what it is shown
+    // is the 19 kPa there are, whether it asks for fuel, asks for none, or is shut off.
+    let shut = FeedDemand {
+        shutoff_open: false,
+        ..ask_down_to(1, 0.5, 35_000.0)
+    };
+    let asking = ask_down_to(1, 0.5, 35_000.0);
+    let idle = ask_down_to(1, 0.0, 35_000.0);
+    let thin_air = FeedLineOutput {
+        pressure_pa: 19_000.0,
+        delivered_kg_s: 0.0,
+    };
+    // The same with the tanks full and with nothing in them: that a tank has run dry
+    // does not raise the pressure at the engine.
+    for fuel_kg in [400.0, 0.0] {
+        let mut net = network(&[(TANK_A, fuel_kg), (TANK_B, fuel_kg)]);
+        for tank in [TANK_A, TANK_B] {
+            net.tank_state_mut(tank).unwrap().pressure_pa = 19_000.0;
+        }
+        for demand in [asking, idle, shut] {
+            for open in [false, true] {
+                let out = feed(&mut net, &[demand], [DEAD_V; 2], open).unwrap();
+                assert_eq!(out[0], thin_air, "{demand:?} of {fuel_kg} kg");
+            }
+        }
+    }
+
+    // With its pump on the engine gets its fuel: 19 kPa + 200 kPa * (1 - (0.5 / 2)²)
+    // less 80 kPa * 0.5² is 186.5 kPa. Behind its shut valve it stands at its 35 kPa.
+    let mut net = network(&[(TANK_A, 400.0), (TANK_B, 400.0)]);
+    net.tank_state_mut(TANK_A).unwrap().pressure_pa = 19_000.0;
+    let out = feed(&mut net, &[asking], [LIVE_V, DEAD_V], false).unwrap();
+    assert_eq!(out[0].delivered_kg_s, 0.5);
+    assert!(close(out[0].pressure_pa, 186_500.0), "{out:?}");
+    let out = feed(&mut net, &[shut], [LIVE_V, DEAD_V], false).unwrap();
+    assert_eq!(out[0].pressure_pa, 35_000.0);
+}
+
+#[test]
+fn an_engine_that_no_tank_can_feed_is_shown_its_least_pressure_whatever_it_asks() {
+    // Both tanks are empty, at 100 kPa, and the pump in one of them runs.
+    let mut net = network(&[(TANK_A, 0.0), (TANK_B, 0.0)]);
+    for (kg_s, shutoff_open) in [(0.5, true), (0.0, true), (0.5, false), (0.0, false)] {
+        let demand = FeedDemand {
+            shutoff_open,
+            ..ask_down_to(1, kg_s, 20_000.0)
+        };
+        let out = feed(&mut net, &[demand], [LIVE_V, DEAD_V], true).unwrap();
+        assert_eq!(out[0].pressure_pa, 20_000.0, "{demand:?}");
+        assert_eq!(out[0].delivered_kg_s, 0.0);
+    }
 }

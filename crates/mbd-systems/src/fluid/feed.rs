@@ -51,8 +51,8 @@ pub struct FeedDemand {
     pub shutoff_open: bool,
     /// The lowest pressure the engine draws its end of the line down to, Pa: absolute,
     /// as the pressures in the tanks are. Fuel comes to the engine only while more than
-    /// this pushes it, and an engine that is short of fuel stands at it. Zero is an
-    /// engine that draws its end down to nothing.
+    /// this pushes it, and an engine that is short of fuel stands at it, or lower where
+    /// less than this pushes. Zero is an engine that draws its end down to nothing.
     pub least_inlet_abs_pa: f64,
 }
 
@@ -60,7 +60,26 @@ pub struct FeedDemand {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FeedLineOutput {
     /// Pressure at the engine, Pa: absolute, as the pressures in the tanks are. It is
-    /// [`FeedDemand::least_inlet_abs_pa`] while the line delivers less than is asked.
+    /// never more than what feeds the line has.
+    ///
+    /// An engine that gets all it asks through an open valve, be it nothing, while a tank
+    /// can feed its junction, stands at the pressure of the junction less what the line
+    /// loses at that flow.
+    ///
+    /// Any other engine is shown the lower of two pressures: one that gets less than it
+    /// asks, one behind a closed valve, and every one that no tank can feed, whether it
+    /// asks for fuel or not.
+    ///
+    /// - [`FeedDemand::least_inlet_abs_pa`], where what feeds the line has at least that:
+    ///   the engine has drawn its end down to it and draws it no lower;
+    /// - the pressure of what feeds the line, where that is below the least pressure of
+    ///   the engine: it cannot hold the end up to it. This is the pressure of the
+    ///   junction or, when no tank can feed it, the highest pressure in its tanks, since
+    ///   a pump that finds no fuel adds nothing.
+    ///
+    /// Behind a closed valve, or with no tank that can feed, the end of the line may
+    /// stand higher for as long as the engine draws nothing from it. The feed keeps no
+    /// memory of that and shows the pressure the end can be drawn down to.
     pub pressure_pa: f64,
     /// Flow delivered to the engine, kg/s: never more than is asked.
     pub delivered_kg_s: f64,
@@ -130,7 +149,8 @@ impl FeedSystemSpec {
 /// What the caller gives for one step of the feed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FeedInput<'a> {
-    /// What each engine asks. A line that no demand names has its shut-off valve closed.
+    /// What each engine asks. A line that no demand names has its shut-off valve closed
+    /// and is shown no pressure.
     pub demands: &'a [FeedDemand],
     /// Voltage at each boost pump, V, in the order of [`FeedSystemSpec::boost_pumps`]:
     /// the voltage of its bus, or zero while its switch is open.
@@ -175,13 +195,15 @@ pub struct FeedInput<'a> {
 ///
 /// So an engine gets less than it asks when its junction cannot push that much through
 /// its line, as with a pump switched off, or when the tanks do not hold it. Either way
-/// that engine stands at its least pressure. A line without loss carries all that is
-/// asked at any pressure from that least one up. When the tanks cannot give that much
-/// at the least pressure of such an engine, the junction stands at that pressure: each
-/// tank gives what it does against it and no more, the other lines carry what it pushes
-/// through them, and the lines without loss that end there share the rest, each by what
-/// it asks. With different least pressures on lines without loss the engine with the
-/// lower one is served first; one pascal of difference is enough.
+/// that engine stands at its least pressure, or at the junction's if that is lower.
+///
+/// A line without loss carries all that is asked at any pressure from the least one of
+/// its engine up. When the tanks cannot give that much at that least pressure, the
+/// junction stands at it: each tank gives what it does against it and no more, the other
+/// lines carry what it pushes through them, and the lines without loss that end there
+/// share the rest, each by what it asks. With different least pressures on lines without
+/// loss the engine with the lower one is served first; one pascal of difference is
+/// enough.
 ///
 /// Every pressure here is absolute, in the tanks, at the junctions and at the engines.
 ///
@@ -190,11 +212,9 @@ pub struct FeedInput<'a> {
 /// pump is not moved, see [`JetPumpSpec`]. Every junction settles before any tank is
 /// touched.
 ///
-/// A line's pressure at the engine is the pressure of its junction less
-/// `loss_pa_per_kg_s2` times the square of the flow it delivers. Behind a closed shut-off
-/// valve, or with no tank that can feed, the flow is zero and an engine that asks for
-/// fuel has drawn its end down to its least pressure. A step of no duration delivers
-/// nothing.
+/// Behind a closed shut-off valve, or with no tank that can feed, the flow is zero.
+/// [`FeedLineOutput::pressure_pa`] says what pressure each engine is shown. A step of no
+/// duration delivers nothing.
 ///
 /// Outputs are in the order of [`FeedSystemSpec::lines`]. What a line is given and what
 /// a tank is left with do not depend on that order, nor on the order of the pumps, the

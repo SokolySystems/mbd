@@ -105,16 +105,12 @@ pub(super) fn feed_lines(
     let mut settled = Vec::new();
     for leader in 0..branches.len() {
         let junction = Junction::of_group(spec, input, &branches, &sources, leader);
-        if !junction.lines.is_empty() {
+        if !junction.tanks.is_empty() {
             let at = junction.settle()?;
             settled.push((junction, at));
         }
     }
-    let nothing = FeedLineOutput {
-        pressure_pa: 0.0,
-        delivered_kg_s: 0.0,
-    };
-    let mut outputs = alloc::vec![nothing; branches.len()];
+    let mut outputs = unfed_outputs(&branches, &sources);
     for (junction, at) in &settled {
         let given_kg = draw(junction, at, network)?;
         let flows_kg_s = junction.flows_kg_s(at, given_kg);
@@ -334,30 +330,39 @@ fn draw_wanted(
     Ok(tally.given_kg)
 }
 
+/// What each line shows while no tank can feed it, in the order of the lines: the least
+/// pressure of its engine, and no more than the highest pressure in the tanks it could
+/// be fed from.
+fn unfed_outputs(branches: &[Branch], sources: &[Source]) -> Vec<FeedLineOutput> {
+    let mut outputs = Vec::with_capacity(branches.len());
+    for line in branches {
+        let mut highest_pa = 0.0_f64;
+        for joined in branches.iter().filter(|other| other.group == line.group) {
+            let source = sources.get(joined.source);
+            highest_pa = highest_pa.max(source.map_or(0.0, |source| source.tank_pa));
+        }
+        outputs.push(FeedLineOutput {
+            pressure_pa: line.least_pa.min(highest_pa),
+            delivered_kg_s: 0.0,
+        });
+    }
+    outputs
+}
+
 /// Pressure and flow at the engine end of one line whose junction stands at
-/// `junction_pa` and that gets `delivered_kg_s`.
-///
-/// A line that delivers less than its engine asks has used up the pressure of its
-/// junction, or its tanks ran dry: either way the engine has drawn its end down to its
-/// least pressure. So has one that asks for fuel behind a closed shut-off valve.
+/// `junction_pa` and that gets `delivered_kg_s`. The rule is stated on
+/// [`FeedLineOutput::pressure_pa`].
 fn line_output(
     line: &Branch,
     junction_pa: f64,
     delivered_kg_s: f64,
 ) -> Result<FeedLineOutput, SystemsError> {
-    if !line.open {
-        return Ok(FeedLineOutput {
-            pressure_pa: line.least_pa,
-            delivered_kg_s: 0.0,
-        });
-    }
-    let pressure_pa = if delivered_kg_s < line.asked_kg_s {
-        line.least_pa
+    let pressure_pa = if !line.open || delivered_kg_s < line.asked_kg_s {
+        line.least_pa.min(junction_pa)
     } else if delivered_kg_s > 0.0 {
         let loss_pa = line.loss_pa_per_kg_s2 * delivered_kg_s * delivered_kg_s;
         (junction_pa - loss_pa).max(line.least_pa)
     } else {
-        // Nothing is asked: the engine's end stands at the junction's pressure.
         junction_pa
     };
     Ok(FeedLineOutput {
