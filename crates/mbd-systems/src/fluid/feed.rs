@@ -54,9 +54,9 @@ pub struct FeedDemand {
 /// What one line gives at its engine end.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FeedLineOutput {
-    /// Pressure at the engine, Pa.
+    /// Pressure at the engine, Pa. Zero while the line delivers less than is asked.
     pub pressure_pa: f64,
-    /// Flow delivered to the engine, kg/s.
+    /// Flow delivered to the engine, kg/s: never more than is asked.
     pub delivered_kg_s: f64,
 }
 
@@ -145,11 +145,13 @@ pub struct FeedInput<'a> {
 /// two lines without loss. All lines that share fuel in this way hang on one junction,
 /// which has one pressure. For each junction:
 ///
-/// 1. What its lines ask is the sum of the demands behind open shut-off valves.
+/// 1. A line behind an open shut-off valve carries what its engine asks, but no more
+///    than the pressure of the junction pushes through it: the flow at which
+///    `loss_pa_per_kg_s2` times its square is that pressure.
 /// 2. Each of its tanks that can feed (usable fuel over a covered outlet when the step
 ///    begins) pushes with the tank pressure plus the best head of the pumps in it at the
 ///    flow the tank gives. The junction takes the highest pressure at which its tanks
-///    together give what the lines ask:
+///    together give what the lines carry:
 ///    - a tank that stands below that pressure even at no flow gives nothing. A check
 ///      valve at every tank is assumed, so no fuel flows back into a tank;
 ///    - a tank whose best pump head falls with the flow gives the flow at which it has
@@ -157,9 +159,15 @@ pub struct FeedInput<'a> {
 ///    - tanks that stand at exactly that pressure whatever they give (no pump running,
 ///      or a head that does not fall with the flow) share equally what the others
 ///      leave, and what one of them does not hold comes in equal shares from the rest.
-/// 3. A tank gives no more than it holds. When the tanks of a junction together hold
-///    less than its lines ask, every line receives the same share of its demand, and
-///    the junction has the highest pressure at which the tanks give all they hold.
+/// 3. A tank gives no more than it holds. When the tanks hold less than the lines
+///    would carry, the pressure of the junction falls until the lines carry what the
+///    tanks hold.
+///
+/// So an engine gets less than it asks when its junction cannot push that much through
+/// its line, as with a pump switched off, or when the tanks do not hold it. Either way
+/// the pressure at that engine is zero. Lines without loss are held back by no
+/// pressure: when they ask more than the tanks hold, each gets the same share of what
+/// it asks.
 ///
 /// Fuel leaves the tanks through [`FluidNetwork::withdraw_propellant`] alone, and the
 /// lines deliver what the tanks gave. Every junction settles before any tank is touched.

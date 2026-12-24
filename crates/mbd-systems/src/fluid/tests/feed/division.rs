@@ -250,10 +250,12 @@ fn lines_on_one_tank_share_what_it_has_left() {
             dt_s: DT_S,
         };
         let out = step_checked(&spec, &mut net, &input).unwrap();
-        // The 0.1 kg is 0.2 kg/s over the step: 0.1 kg/s for each line.
+        // The 0.1 kg is 0.2 kg/s over the step: 0.1 kg/s for each line. Both engines
+        // are short, so no pressure is left at either.
         assert!(close(out[0].delivered_kg_s, 0.1), "{out:?}");
         assert!(close(out[1].delivered_kg_s, 0.1), "{out:?}");
         assert_eq!(out[0], out[1]);
+        assert_eq!(out[0].pressure_pa, 0.0);
         assert_eq!(mass(&net, TANK_A), 0.0);
 
         // Nothing is left: neither line gets fuel, and neither shows a pressure.

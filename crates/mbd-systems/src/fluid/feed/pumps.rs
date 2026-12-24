@@ -48,9 +48,9 @@ impl BoostPumpSpec {
         (self.shutoff_pa * (1.0 - ratio * ratio)).max(0.0)
     }
 
-    /// Most flow at which the pump still adds `head_pa` with `bus_v` at its terminals,
-    /// kg/s: [`Self::head_pa`] read the other way. None if the pump does not run or
-    /// never adds that much.
+    /// Most flow at which the pump still adds `head_pa`, a pressure above zero, with
+    /// `bus_v` at its terminals, kg/s: [`Self::head_pa`] read the other way. None if
+    /// the pump does not run or never adds that much.
     pub(super) fn flow_at_head_kg_s(&self, bus_v: f64, head_pa: f64) -> f64 {
         if !self.runs(bus_v) || self.shutoff_pa <= 0.0 {
             return 0.0;

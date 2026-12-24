@@ -12,6 +12,7 @@ use crate::fluid::{
 };
 
 mod books;
+mod carry;
 mod division;
 
 const TANK_A: TankId = TankId(1);
@@ -339,12 +340,12 @@ fn closed_shutoff_valve_delivers_nothing() {
 
 #[test]
 fn empty_or_uncovered_tank_delivers_nothing_and_never_goes_negative() {
-    // 0.1 kg left and 0.25 kg asked in the step: the line gives 0.1 kg, 0.2 kg/s,
-    // at 100 kPa - 80 kPa * 0.2² = 96.8 kPa, and the tank is empty.
+    // 0.1 kg left and 0.25 kg asked in the step: the line gives the 0.1 kg, 0.2 kg/s,
+    // and the tank is empty. The engine is short, so no pressure is left at it.
     let mut net = network(&[(TANK_A, 0.1), (TANK_B, 400.0)]);
     let out = feed(&mut net, &[ask(1, 0.5)], [DEAD_V; 2], false).unwrap();
     assert!(close(out[0].delivered_kg_s, 0.2));
-    assert!(close(out[0].pressure_pa, 96_800.0));
+    assert_eq!(out[0].pressure_pa, 0.0);
     assert_eq!(mass(&net, TANK_A), 0.0);
 
     // From then on it gives nothing, pump or no pump, and stays at zero.

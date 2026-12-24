@@ -215,8 +215,8 @@ fn join_groups(
     Ok(())
 }
 
-/// Takes from the tanks of a settled junction what they are to give in the step, and
-/// returns the share of what the lines ask that the tanks gave: 1 unless they hold less.
+/// Takes from the tanks of a settled junction what its lines carry in the step, and
+/// returns the share of it that the tanks gave: 1 unless they hold less.
 ///
 /// Each tank gives at least what it would with the junction a hair higher. The rest is
 /// shared equally among the tanks as far as each has more to give where the junction
@@ -262,15 +262,17 @@ fn draw(
     for part in parts.iter().filter(|part| part.most_kg > 0.0) {
         tally.take(network, part.tank, tally.left_kg)?;
     }
-    let asked_kg = junction.asked_kg();
-    if tally.left_kg <= 0.0 && at.wanted_kg >= asked_kg {
+    if tally.left_kg <= 0.0 {
         return Ok(1.0);
     }
-    Ok((tally.given_kg / asked_kg).clamp(0.0, 1.0))
+    Ok((tally.given_kg / at.wanted_kg).clamp(0.0, 1.0))
 }
 
 /// Pressure and flow at the engine end of one line whose junction stands at
-/// `junction_pa` and whose tanks gave `share` of what was asked of them.
+/// `junction_pa` and whose tanks gave `share` of what the lines carry there.
+///
+/// A line that delivers less than its engine asks has used up the pressure of its
+/// junction, or its tanks ran dry: either way none is left at the engine.
 fn line_output(
     line: &Branch,
     junction_pa: f64,
@@ -282,10 +284,15 @@ fn line_output(
             delivered_kg_s: 0.0,
         });
     }
-    let delivered_kg_s = line.asked_kg_s * share;
-    let loss_pa = line.loss_pa_per_kg_s2 * delivered_kg_s * delivered_kg_s;
+    let delivered_kg_s = Junction::carried_kg_s(line, junction_pa) * share;
+    let pressure_pa = if delivered_kg_s < line.asked_kg_s {
+        0.0
+    } else {
+        let loss_pa = line.loss_pa_per_kg_s2 * delivered_kg_s * delivered_kg_s;
+        (junction_pa - loss_pa).max(0.0)
+    };
     Ok(FeedLineOutput {
-        pressure_pa: check_finite("feed.pressure_pa", (junction_pa - loss_pa).max(0.0))?,
+        pressure_pa: check_finite("feed.pressure_pa", pressure_pa)?,
         delivered_kg_s: check_finite("feed.delivered_kg_s", delivered_kg_s)?,
     })
 }
