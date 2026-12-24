@@ -15,6 +15,8 @@
 //! - [`thermal`]: Lumped-capacitance thermal conduction/radiation/coolant networks, multi-species
 //!   entry TPS ablation with RF plasma blackout, and VLEO atomic oxygen surface erosion.
 //! - [`payload`]: Conserved inter-component crew/sample/cargo payload mass transfer.
+//! - [`pneumatic`]: Gas volumes that fill and empty, orifices and valves with choked flow, and
+//!   pressure regulators.
 
 #![cfg_attr(not(test), no_std)]
 
@@ -30,6 +32,8 @@ pub mod fluid;
 pub mod hydraulic;
 /// Conserved inter-component crew, sample, and cargo payload mass transfers.
 pub mod payload;
+/// Gas volumes, orifices and valves, and pressure regulators for air under pressure.
+pub mod pneumatic;
 /// Chemical, solid, electric, ABEP, and airbreathing propulsion plus plume impingement.
 pub mod propulsion;
 /// Lumped thermal networks, radiative/pumped loops, TPS ablation, and atomic-oxygen erosion.
@@ -54,6 +58,12 @@ pub use hydraulic::{
     step_open_centre,
 };
 pub use payload::{drop_payload_mass, transfer_payload_mass};
+pub use pneumatic::{
+    GAS_TEMPERATURE_CEILING_K, GAS_TEMPERATURE_FLOOR_K, GasVolumeSpec, GasVolumeState,
+    GasVolumeStepOutput, OrificeSpec, RegulatorSpec, critical_pressure_ratio, gas_outflow_limit_kg,
+    gas_pressure_pa, orifice_flow_between_kg_s, orifice_flow_kg_s, orifice_hunt_pa,
+    regulator_flow_kg_s, step_gas_volume,
+};
 pub use propulsion::{
     AbepStepInput, AbepStepOutput, AbepThrusterSpec, AbepThrusterState, AirbreathingEngineKind,
     AirbreathingEngineSpec, AirbreathingEngineState, AirbreathingStepInput, AirbreathingStepOutput,
