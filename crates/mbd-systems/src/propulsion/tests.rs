@@ -14,6 +14,8 @@ use crate::fluid::{
     TankStepInput, step_tank,
 };
 
+mod gas_generator;
+
 fn make_tank_network(species: FluidSpecies, mass_kg: f64) -> FluidNetwork {
     let mut net = FluidNetwork::new();
     net.add_tank(
