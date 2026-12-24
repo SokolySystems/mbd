@@ -15,6 +15,7 @@ mod books;
 mod carry;
 mod copy;
 mod division;
+mod dry;
 mod inlet;
 mod order;
 

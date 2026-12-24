@@ -39,9 +39,14 @@ pub(super) enum Limit {
         /// stands.
         above_pa: Option<f64>,
     },
-    /// The tanks: each gives all that it offers at the pressure of the junction. Lines
-    /// that hold the junction there share what the others leave.
-    Tanks,
+    /// The tanks: each gives all that it offers at the pressure of the junction.
+    Tanks {
+        /// The next pressure above it that an `f64` holds, when the tanks run dry and
+        /// hold no less than the lines carry at the one and no more than they carry at
+        /// the other. `None` when lines without loss hold the junction where it stands
+        /// and share what the others leave.
+        above_pa: Option<f64>,
+    },
 }
 
 /// Whether `line` holds a junction at `pressure_pa`: it loses nothing and its engine draws
@@ -130,9 +135,15 @@ impl<'a> Junction<'a> {
     pub(super) fn flows_kg_s(&self, at: &Settled, given_kg: f64) -> Vec<f64> {
         let least_kg_s = |line: &Branch| match at.limit {
             Limit::Lines { .. } => 0.0,
-            Limit::Tanks => Self::carried_first_kg_s(line, at.pressure_pa),
+            Limit::Tanks { above_pa: Some(_) } => Self::carried_kg_s(line, at.pressure_pa),
+            Limit::Tanks { above_pa: None } => Self::carried_first_kg_s(line, at.pressure_pa),
         };
-        let most_kg_s = |line: &Branch| Self::carried_kg_s(line, at.pressure_pa);
+        let most_kg_s = |line: &Branch| match at.limit {
+            Limit::Tanks {
+                above_pa: Some(above_pa),
+            } => Self::carried_first_kg_s(line, above_pa),
+            _ => Self::carried_kg_s(line, at.pressure_pa),
+        };
         let least_kg = self.sum_kg(least_kg_s);
         let most_kg = self.sum_kg(most_kg_s);
         let part = if given_kg < most_kg {
@@ -178,6 +189,15 @@ impl<'a> Junction<'a> {
         self.offered_kg(pressure_pa) >= self.carried_kg(pressure_pa)
     }
 
+    /// Whether every tank that gives anything with the junction at `pressure_pa` gives
+    /// all it holds.
+    fn empties_at(&self, pressure_pa: f64) -> bool {
+        self.tanks.iter().all(|tank| {
+            let offer_kg = self.offer_kg(tank, pressure_pa);
+            offer_kg <= 0.0 || offer_kg >= tank.usable_kg
+        })
+    }
+
     /// The junction at `pressure_pa` with its lines setting the flow, and `above_pa` the
     /// next pressure up if the tanks reach that far.
     fn set_by_lines(&self, pressure_pa: f64, above_pa: Option<f64>) -> Settled {
@@ -202,6 +222,10 @@ impl<'a> Junction<'a> {
     /// lines carry jumps up from the one to the other where a line without loss begins to
     /// carry. The junction then stands where it does, if the tanks still give all that
     /// the other lines carry there.
+    ///
+    /// Near a least pressure what a line carries climbs steeply, and two neighbouring
+    /// pressures can be far more than rounding apart in fuel. What tanks that run dry
+    /// hold lies between the two, and they give that and not the lesser.
     pub(super) fn settle(&self) -> Result<Settled, SystemsError> {
         let mut top_pa = 0.0_f64;
         for tank in &self.tanks {
@@ -213,7 +237,7 @@ impl<'a> Junction<'a> {
         if !self.covers(0.0) {
             return Ok(Settled {
                 pressure_pa: 0.0,
-                limit: Limit::Tanks,
+                limit: Limit::Tanks { above_pa: None },
             });
         }
         let mut covered = 0.0_f64.to_bits();
@@ -239,7 +263,15 @@ impl<'a> Junction<'a> {
         if self.offered_kg(short_pa) >= first_kg {
             return Ok(Settled {
                 pressure_pa: short_pa,
-                limit: Limit::Tanks,
+                limit: Limit::Tanks { above_pa: None },
+            });
+        }
+        if self.empties_at(covered_pa) && self.offered_kg(covered_pa) <= first_kg {
+            return Ok(Settled {
+                pressure_pa: covered_pa,
+                limit: Limit::Tanks {
+                    above_pa: Some(short_pa),
+                },
             });
         }
         Ok(self.set_by_lines(covered_pa, Some(short_pa)))

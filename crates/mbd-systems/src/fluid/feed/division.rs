@@ -46,12 +46,25 @@ pub(super) struct Branch {
 }
 
 /// What one tank of a settled junction is to give in the step.
-struct Part {
-    tank: TankId,
+struct Part<'a> {
+    source: &'a Source,
     /// What it gives with the junction a hair higher, kg: it gives at least this.
     least_kg: f64,
     /// What it gives with the junction where it settled, kg.
     most_kg: f64,
+}
+
+impl Part<'_> {
+    /// What the tank is to give when it gets `fill_kg` of what is shared, kg. If that
+    /// is all it holds, it is that to the bit.
+    fn planned_kg(&self, fill_kg: f64) -> f64 {
+        let usable_kg = self.source.usable_kg;
+        if self.most_kg >= usable_kg && fill_kg >= self.most_kg - self.least_kg {
+            usable_kg
+        } else {
+            self.least_kg + fill_kg
+        }
+    }
 }
 
 /// What the tanks of a junction have given and what is still missing, kg.
@@ -66,12 +79,12 @@ impl Tally {
     fn take(
         &mut self,
         network: &mut FluidNetwork,
-        tank: TankId,
+        tank: &Source,
         wanted_kg: f64,
     ) -> Result<(), SystemsError> {
         let wanted_kg = wanted_kg.min(self.left_kg);
         if wanted_kg > 0.0 {
-            let got_kg = network.withdraw_propellant(tank, wanted_kg)?;
+            let got_kg = withdraw(network, tank, wanted_kg)?;
             self.given_kg += got_kg;
             self.left_kg -= got_kg;
         }
@@ -224,6 +237,23 @@ fn join_groups(
     Ok(())
 }
 
+/// Takes `wanted_kg` out of `tank` and returns what it gave, kg.
+///
+/// A tank that gives all it holds gives nothing in the next step. Its mass less its
+/// unusable fuel rounds, so what that leaves over the unusable fuel is taken too.
+fn withdraw(
+    network: &mut FluidNetwork,
+    tank: &Source,
+    wanted_kg: f64,
+) -> Result<f64, SystemsError> {
+    let mut got_kg = network.withdraw_propellant(tank.tank, wanted_kg)?;
+    if wanted_kg >= tank.usable_kg {
+        let rest_kg = network.usable_propellant_kg(tank.tank)?;
+        got_kg += network.withdraw_propellant(tank.tank, rest_kg)?;
+    }
+    Ok(got_kg)
+}
+
 /// Takes from the tanks of a settled junction what goes through it in the step, and
 /// returns what they gave, kg.
 fn draw(
@@ -236,11 +266,11 @@ fn draw(
             wanted_kg,
             above_pa,
         } => draw_wanted(junction, at.pressure_pa, above_pa, wanted_kg, network),
-        Limit::Tanks => {
+        Limit::Tanks { .. } => {
             let mut given_kg = 0.0;
             for tank in &junction.tanks {
                 let offer_kg = junction.offer_kg(tank, at.pressure_pa);
-                given_kg += network.withdraw_propellant(tank.tank, offer_kg)?;
+                given_kg += withdraw(network, tank, offer_kg)?;
             }
             Ok(given_kg)
         }
@@ -254,7 +284,9 @@ fn draw(
 /// shared equally among the tanks as far as each has more to give where the junction
 /// settled: between tanks whose pumps set the pressure that is no more than rounding,
 /// and for tanks that stand exactly at the junction's pressure it is all they give.
-/// The tank with the most room is asked last, for exactly what is still missing.
+/// The tank with the most room is asked last, for exactly what is still missing. Tanks
+/// that are to give all they hold are asked first: what the shares round to is then
+/// missing in a tank that has more, and none keeps a trace of fuel.
 fn draw_wanted(
     junction: &Junction<'_>,
     pressure_pa: f64,
@@ -271,7 +303,7 @@ fn draw_wanted(
         need_kg -= least_kg;
         rooms_kg.push(most_kg - least_kg);
         parts.push(Part {
-            tank: tank.tank,
+            source: tank,
             least_kg,
             most_kg,
         });
@@ -281,17 +313,20 @@ fn draw_wanted(
         given_kg: 0.0,
         left_kg: wanted_kg,
     };
-    for (place, (part, &fill_kg)) in parts.iter().zip(&fills_kg).enumerate() {
-        if Some(place) != last {
-            tally.take(network, part.tank, part.least_kg + fill_kg)?;
+    for emptied in [true, false] {
+        for (place, (part, &fill_kg)) in parts.iter().zip(&fills_kg).enumerate() {
+            let planned_kg = part.planned_kg(fill_kg);
+            if Some(place) != last && (planned_kg >= part.source.usable_kg) == emptied {
+                tally.take(network, part.source, planned_kg)?;
+            }
         }
     }
     if let Some(part) = last.and_then(|place| parts.get(place)) {
-        tally.take(network, part.tank, tally.left_kg)?;
+        tally.take(network, part.source, tally.left_kg)?;
     }
     // What rounding has left open is asked of every tank that feeds.
     for part in parts.iter().filter(|part| part.most_kg > 0.0) {
-        tally.take(network, part.tank, tally.left_kg)?;
+        tally.take(network, part.source, tally.left_kg)?;
     }
     if tally.left_kg <= 0.0 {
         return Ok(wanted_kg);

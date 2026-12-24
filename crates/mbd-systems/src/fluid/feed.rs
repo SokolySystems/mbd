@@ -170,7 +170,8 @@ pub struct FeedInput<'a> {
 ///      leave, and what one of them does not hold comes in equal shares from the rest.
 /// 3. A tank gives no more than it holds. When the tanks hold less than the lines
 ///    would carry, the pressure of the junction falls until the lines carry what the
-///    tanks hold.
+///    tanks hold. A tank that runs dry in the step is left with nothing to give, not
+///    with a trace that would let it count as able to feed.
 ///
 /// So an engine gets less than it asks when its junction cannot push that much through
 /// its line, as with a pump switched off, or when the tanks do not hold it. Either way
