@@ -56,8 +56,10 @@ pub use propulsion::{
     step_solid_motor,
 };
 pub use thermal::{
-    AtomicOxygenErosionOutput, AtomicOxygenErosionSpec, AtomicOxygenErosionState, ThermalLinkSpec,
+    AdvectiveLinkHeat, AdvectiveLinkSpec, AtomicOxygenErosionOutput, AtomicOxygenErosionSpec,
+    AtomicOxygenErosionState, HeatExchangerOutput, HeatExchangerSpec, HeatStream, ThermalLinkSpec,
     ThermalNetwork, ThermalNodeSpec, ThermalNodeState, ThermalStepEnv, ThermalStepOutput,
-    TpsAblationOutput, TpsAblationSpec, TpsAblationState, apply_tps_ablation_to_tree,
-    step_atomic_oxygen_erosion, step_tps_ablation,
+    TpsAblationOutput, TpsAblationSpec, TpsAblationState, advective_loads,
+    apply_tps_ablation_to_tree, evaluate_advective_link, evaluate_heat_exchanger,
+    mixed_temperature_k, step_atomic_oxygen_erosion, step_tps_ablation, stream_heat_w,
 };
