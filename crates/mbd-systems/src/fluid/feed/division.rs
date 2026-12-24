@@ -59,13 +59,15 @@ struct Tally {
 }
 
 impl Tally {
-    /// Takes up to `wanted_kg` out of `tank`.
+    /// Takes up to `wanted_kg` out of `tank`, and no more than is still missing: however
+    /// the shares round, the tanks together give no more than the lines carry.
     fn take(
         &mut self,
         network: &mut FluidNetwork,
         tank: TankId,
         wanted_kg: f64,
     ) -> Result<(), SystemsError> {
+        let wanted_kg = wanted_kg.min(self.left_kg);
         if wanted_kg > 0.0 {
             let got_kg = network.withdraw_propellant(tank, wanted_kg)?;
             self.given_kg += got_kg;

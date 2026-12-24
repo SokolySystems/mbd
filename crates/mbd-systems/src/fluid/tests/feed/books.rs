@@ -1,6 +1,6 @@
 //! The books of a feed step: the fuel gone from the tanks is the fuel the lines delivered.
 
-use super::{DEAD_V, DT_S, LIVE_V, TANK_A, TANK_B, ask, feed, network};
+use super::{DEAD_V, DT_S, LIVE_V, TANK_A, TANK_B, ask, feed, mass, network};
 use crate::error::SystemsError;
 use crate::fluid::{FeedInput, FeedLineOutput, FeedSystemSpec, FluidNetwork, step_feed};
 
@@ -71,5 +71,22 @@ fn books_agree_to_the_bit_when_every_figure_is_a_binary_fraction() {
         expected_kg[0] -= gives_kg[0];
         expected_kg[1] -= gives_kg[1];
         assert_eq!(masses_kg(&net), expected_kg);
+    }
+}
+
+#[test]
+fn one_tank_on_one_line_loses_what_the_line_delivers_to_the_bit() {
+    // The pump runs and the engine asks more than the line carries, so the flow comes
+    // out of the junction's pressure and is no binary fraction: about 1.52 kg/s. The
+    // tank holds 1 kg, a whole number of the last bits of the 0.76 kg it gives, so
+    // nothing rounds when that fuel leaves it or when its loss is taken afterwards.
+    for step in 0..4000 {
+        let mut net = network(&[(TANK_A, 1.0), (TANK_B, 400.0)]);
+        // A slightly different tank pressure each time, Pa.
+        net.tank_state_mut(TANK_A).unwrap().pressure_pa = 100_000.0 + 0.37 * f64::from(step);
+        let out = feed(&mut net, &[ask(1, 2.0)], [LIVE_V, DEAD_V], false).unwrap();
+        assert!(out[0].delivered_kg_s < 2.0);
+        let lost_kg = 1.0 - mass(&net, TANK_A);
+        assert_eq!(lost_kg, out[0].delivered_kg_s * DT_S, "try {step}");
     }
 }
