@@ -5,6 +5,7 @@ use super::{
 use crate::error::SystemsError;
 
 mod accumulator;
+mod pump;
 mod sharing;
 
 /// Duration of a step, s.
@@ -148,7 +149,8 @@ fn light_or_helping_load_leaves_the_circuit_at_its_idle_pressure() {
     let pressures_pa = selected.each_ref().map(|(out, _)| out.pressure_pa);
     assert_eq!(pressures_pa, [5.0e5, 5.0e5, 5.0e5]);
     for (out, position) in selected {
-        assert!(close(pumps[0].shaft_torque_nm(out.pressure_pa), 0.5));
+        let torque_nm = pumps[0].shaft_torque_nm(SPEED_RAD_S, out.pressure_pa);
+        assert!(close(torque_nm, 0.5));
         // The pump gives its idle flow, 3.995e-4 m³/s, and the actuator travels
         // 0.125 s * 3.995e-4 m³/s / 5.0e-4 m³ = 0.099875 of its stroke.
         assert!(close(out.pump_flow_m3_s[0], 3.995e-4));
@@ -258,7 +260,8 @@ fn stalled_actuator_holds_the_circuit_at_relief_pressure() {
     // The pump goes on delivering over the relief valve: 4.0e-4 - 1.0e-12 * 2.0e7.
     assert!(close(out.pump_flow_m3_s[0], 3.8e-4));
     // Its shaft carries 1.0e-6 m³/rad * 20 MPa = 20 N·m.
-    assert!(close(pumps[0].shaft_torque_nm(out.pressure_pa), 20.0));
+    let torque_nm = pumps[0].shaft_torque_nm(SPEED_RAD_S, out.pressure_pa);
+    assert!(close(torque_nm, 20.0));
 
     // A pump whose leak takes all it displaces at 4.0e-4 / 1.0e-10 = 4 MPa cannot reach
     // the relief setting: the circuit stalls there and nothing flows.

@@ -4,9 +4,11 @@ use crate::error::{
     SystemsError, check_finite, check_non_negative, check_positive, check_unit_interval,
 };
 
-/// A pump of fixed displacement turned by a shaft.
+/// A pump of fixed displacement turned by a shaft, with a check valve at its outlet.
 ///
-/// Its flow is `displacement_m3_rad * speed - leak_m3_s_pa * pressure`, never below zero.
+/// Its flow is `displacement_m3_rad * speed - leak_m3_s_pa * pressure`, never below zero:
+/// when its leak would take more than it displaces, the check valve closes, and the
+/// circuit neither flows back through the pump nor bears on it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HydraulicPumpSpec {
     /// Volume displaced per radian of shaft travel, m³/rad.
@@ -31,9 +33,32 @@ impl HydraulicPumpSpec {
         (self.displacement_m3_rad * speed_rad_s - self.leak_m3_s_pa * pressure_pa).max(0.0)
     }
 
-    /// Torque the pump asks of its shaft against `pressure_pa`, N·m.
-    pub fn shaft_torque_nm(&self, pressure_pa: f64) -> f64 {
-        self.displacement_m3_rad * pressure_pa
+    /// Torque the pump asks of its shaft at `speed_rad_s` with the circuit at
+    /// `pressure_pa`, N·m.
+    ///
+    /// The displacement times the pressure at the pump's own outlet. That is the
+    /// pressure of the circuit while the pump can hold it. A pump too slow or too worn
+    /// for that works against its own leak alone, behind its closed check valve, and a
+    /// pump at rest asks nothing.
+    pub fn shaft_torque_nm(&self, speed_rad_s: f64, pressure_pa: f64) -> f64 {
+        self.displacement_m3_rad * self.outlet_pressure_pa(speed_rad_s, pressure_pa)
+    }
+
+    /// Pressure at the pump's own outlet, before its check valve, with the circuit at
+    /// `pressure_pa`, Pa.
+    ///
+    /// The pressure of the circuit as long as the leak at that pressure takes no more
+    /// than the pump displaces. Otherwise the pressure at which the leak takes all the
+    /// pump displaces, and none for a pump at rest.
+    fn outlet_pressure_pa(&self, speed_rad_s: f64, pressure_pa: f64) -> f64 {
+        let displaced_m3_s = self.displacement_m3_rad * speed_rad_s;
+        if displaced_m3_s <= 0.0 {
+            0.0
+        } else if self.leak_m3_s_pa * pressure_pa <= displaced_m3_s {
+            pressure_pa
+        } else {
+            (displaced_m3_s / self.leak_m3_s_pa).min(pressure_pa)
+        }
     }
 }
 
@@ -340,18 +365,12 @@ fn check_actuators(
 /// the pressure at which the leak of the best pump takes all it displaces when no pump
 /// can hold the relief setting.
 fn top_pressure_pa(relief_pa: f64, pumps: &[HydraulicPumpSpec], speeds_rad_s: &[f64]) -> f64 {
-    let mut top_pa = 0.0_f64;
-    for (pump, &speed_rad_s) in pumps.iter().zip(speeds_rad_s) {
-        let displaced_m3_s = pump.displacement_m3_rad * speed_rad_s;
-        if displaced_m3_s <= 0.0 {
-            continue;
-        }
-        if pump.leak_m3_s_pa * relief_pa <= displaced_m3_s {
-            return relief_pa;
-        }
-        top_pa = top_pa.max(displaced_m3_s / pump.leak_m3_s_pa);
-    }
-    top_pa.min(relief_pa)
+    pumps
+        .iter()
+        .zip(speeds_rad_s)
+        .fold(0.0_f64, |top_pa, (pump, &speed_rad_s)| {
+            top_pa.max(pump.outlet_pressure_pa(speed_rad_s, relief_pa))
+        })
 }
 
 /// The actuators that are asked to move, in the order of their specifications.
