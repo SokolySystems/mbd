@@ -12,9 +12,16 @@ mod speed_table;
 pub const MAX_GAS_RISE_K: f64 = 2_000.0;
 
 /// A pool holding less than the idle fuel flow delivers in this time, s, counts as
-/// empty: the step that reaches it takes the rest, so a pool ends in a finite time and
-/// a flame that lives on one goes out.
+/// empty: the step that reaches it takes the rest, so a pool ends in a finite time.
 const POOL_TRACE_S: f64 = 1.0e-6;
+
+/// A fuel flow below this fraction of the idle fuel flow counts as none. Less than
+/// this reaching a flame neither lights it nor keeps it, air that could burn less than
+/// this is no air to a flame, and less than this joining the pool is not reported as
+/// pooling. So an amount that is physically nothing, such as what a subtraction leaves
+/// over, never decides whether there is a flame, and a flame whose fuel or air is
+/// running out ends in a finite time.
+const FLOW_TRACE: f64 = 1.0e-6;
 
 /// A gas generator that has to be started: the rotor, the combustor and the gas
 /// temperature probe at the heart of a turbine engine or an auxiliary power unit.
@@ -175,7 +182,7 @@ pub struct GasGeneratorStepOutput {
     /// Angular acceleration of the rotor over the step, rad/s²; zero for a rotor that
     /// its drag holds at rest.
     pub acceleration_rad_s2: f64,
-    /// Whether any fuel joined the pool in this step.
+    /// Whether fuel joined the pool in this step, at more than a trace.
     pub fuel_pooled: bool,
     /// Whether there was a flame in this step.
     pub lit: bool,
@@ -205,12 +212,19 @@ pub struct GasGeneratorStepOutput {
 /// spray, which is what makes a start with early fuel a hot one.
 ///
 /// Flame: it lights when spray comes past the manifold while the spark is on. Once
-/// lit it needs no spark and lives on what reaches it in the step, spray or fuel
-/// already pooled; with neither it goes out. It burns no more than its air allows,
-/// `idle_burn_limit_kg_s` times the air fraction at this speed with the ram fraction
-/// added: spray beyond that joins the pool and pooled fuel beyond that stays there,
-/// so a big pool burns longer, not harder. With no air at all nothing burns: no
+/// lit it needs no spark and lives on the fuel that reaches it: the spray, and what
+/// the pool gives it, which is the pooled fuel over `pool_burn_s`. Fuel that dribbles
+/// into the pool of a lit core counts in full, because that is what the pool comes to
+/// give: the flame does not go out while the pool fills. With less than a trace of
+/// all that it goes out. It burns no more than its air allows, `idle_burn_limit_kg_s`
+/// times the air fraction at this speed with the ram fraction added: spray beyond
+/// that joins the pool and pooled fuel beyond that stays there, so a big pool burns
+/// longer, not harder. In air that could burn less than a trace nothing burns: no
 /// flame lights, and one that was lit goes out.
+///
+/// A trace is a millionth of the idle fuel flow, and a pool counts as empty below what
+/// that flow delivers in a millionth of a second. Whether there is a flame never turns
+/// on less, so it never turns on what rounding leaves over.
 ///
 /// Temperature: the gas stands above the inlet by `idle_rise_k` times the burnt fuel
 /// over `idle_fuel_kg_s`, over that same air. The air limit holds this rise to
@@ -270,7 +284,7 @@ pub fn step_gas_generator(
         turbine_torque_nm,
         drag_torque_nm,
         acceleration_rad_s2,
-        fuel_pooled: flame.pooling_kg_s > 0.0,
+        fuel_pooled: flame.fuel_pooled,
         lit: flame.lit,
         gas_k,
         probe_k,
@@ -358,8 +372,8 @@ struct Burn {
     lit: bool,
     /// Fuel burnt, kg/s.
     burnt_fuel_kg_s: f64,
-    /// Metered fuel that joined the pool, kg/s.
-    pooling_kg_s: f64,
+    /// Whether metered fuel joined the pool, at more than a trace.
+    fuel_pooled: bool,
     /// Fuel in the pool after the step, kg.
     pooled_kg: f64,
 }
@@ -367,7 +381,8 @@ struct Burn {
 /// Lights, feeds or puts out the flame. It burns the spray first and then the pool,
 /// and in all no more than `most_kg_s`, which is what its air allows: spray beyond that
 /// joins the pool, and pooled fuel beyond that stays there. With no flame the pool
-/// drains and all that comes out of the nozzles joins it.
+/// drains and all that comes out of the nozzles joins it. Whether there is a flame
+/// turns on flows of at least a trace, never on whether an amount is above zero.
 fn burn(
     spec: &GasGeneratorSpec,
     state: &GasGeneratorState,
@@ -376,13 +391,22 @@ fn burn(
     most_kg_s: f64,
     dt_s: f64,
 ) -> Burn {
-    let kindled = if state.lit {
-        fuel.sprayed_kg_s > 0.0 || state.pooled_kg > 0.0
-    } else {
-        spark && fuel.sprayed_kg_s > 0.0
-    };
-    let lit = kindled && most_kg_s > 0.0;
     let trace_kg = spec.idle_fuel_kg_s * POOL_TRACE_S;
+    let trace_kg_s = spec.idle_fuel_kg_s * FLOW_TRACE;
+    let kindled = if state.lit {
+        // A pool gives a flame its fuel over the burn time, and a pool that counts as
+        // empty gives none. While dribbled fuel is still filling the pool, that is less
+        // than the dribble it comes to give.
+        let pool_gives_kg_s = if state.pooled_kg < trace_kg {
+            0.0
+        } else {
+            state.pooled_kg / spec.pool_burn_s
+        };
+        fuel.sprayed_kg_s + fuel.dribbled_kg_s.max(pool_gives_kg_s) >= trace_kg_s
+    } else {
+        spark && fuel.sprayed_kg_s >= trace_kg_s
+    };
+    let lit = kindled && most_kg_s >= trace_kg_s;
     if !lit {
         let share = lag_share(dt_s, spec.pool_drain_s);
         let drained_kg = pool_take(state.pooled_kg, share, trace_kg);
@@ -390,7 +414,7 @@ fn burn(
         return Burn {
             lit,
             burnt_fuel_kg_s: 0.0,
-            pooling_kg_s,
+            fuel_pooled: pooling_kg_s >= trace_kg_s,
             pooled_kg: (state.pooled_kg - drained_kg) + pooling_kg_s * dt_s,
         };
     }
@@ -402,7 +426,7 @@ fn burn(
     Burn {
         lit,
         burnt_fuel_kg_s: (spray_burnt_kg_s + taken_kg / dt_s).min(most_kg_s),
-        pooling_kg_s,
+        fuel_pooled: pooling_kg_s >= trace_kg_s,
         pooled_kg: (state.pooled_kg - taken_kg) + pooling_kg_s * dt_s,
     }
 }

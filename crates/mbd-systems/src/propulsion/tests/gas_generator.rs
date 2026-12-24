@@ -7,6 +7,7 @@ use crate::propulsion::{
 
 mod beyond_tables;
 mod refusal;
+mod trace;
 
 /// Step of every run, s.
 const DT_S: f64 = 0.01;
