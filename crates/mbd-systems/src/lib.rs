@@ -49,8 +49,9 @@ pub use fluid::{
 pub use payload::{drop_payload_mass, transfer_payload_mass};
 pub use pneumatic::{
     GAS_TEMPERATURE_CEILING_K, GAS_TEMPERATURE_FLOOR_K, GasVolumeSpec, GasVolumeState,
-    GasVolumeStepOutput, OrificeSpec, RegulatorSpec, critical_pressure_ratio, gas_pressure_pa,
-    orifice_flow_between_kg_s, orifice_flow_kg_s, regulator_flow_kg_s, step_gas_volume,
+    GasVolumeStepOutput, OrificeSpec, RegulatorSpec, critical_pressure_ratio, gas_outflow_limit_kg,
+    gas_pressure_pa, orifice_flow_between_kg_s, orifice_flow_kg_s, regulator_flow_kg_s,
+    step_gas_volume,
 };
 pub use propulsion::{
     AbepStepInput, AbepStepOutput, AbepThrusterSpec, AbepThrusterState, AirbreathingEngineKind,

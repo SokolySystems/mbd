@@ -129,6 +129,40 @@ pub fn gas_pressure_pa(
     )
 }
 
+/// The most gas a volume can give in one step, kg.
+///
+/// Every kilogram that leaves takes the enthalpy `c_p T` with it, and the volume holds
+/// the energy `c_v T` for every kilogram, so a step cannot take all the gas: the energy
+/// runs out first. The most a step can take is what leaves the rest of the gas at
+/// [`GAS_TEMPERATURE_FLOOR_K`], `T_f`:
+///
+/// ```text
+/// c_v m T − c_p Δm T = c_v (m − Δm) T_f     so     Δm = m (T − T_f) / (γ T − T_f)
+/// ```
+///
+/// which is just under `m / γ`, five sevenths of the gas for air. It is nothing for an
+/// empty volume and for one at the floor temperature.
+///
+/// The limit is a mass and not a rate: it does not depend on the length of the step. It
+/// does not count what enters the volume during the step either, so a host can ask
+/// every volume of a set for its limit before it steps any of them, and cut the flows
+/// that would take more: see the recipe in the [module text](crate::pneumatic).
+pub fn gas_outflow_limit_kg(state: &GasVolumeState, gas: &AmbientGas) -> Result<f64, SystemsError> {
+    state.validate()?;
+    let (_, heat_ratio) = ideal_gas(gas)?;
+    check_finite(
+        "gas_volume.outflow_limit_kg",
+        outflow_limit_kg(state, heat_ratio),
+    )
+}
+
+/// `m (T − T_f) / (γ T − T_f)` for a state that passed its validation and `γ > 1`: the
+/// divisor is then at least `(γ − 1) T_f`.
+fn outflow_limit_kg(state: &GasVolumeState, heat_ratio: f64) -> f64 {
+    state.mass_kg * (state.temperature_k - GAS_TEMPERATURE_FLOOR_K)
+        / (heat_ratio * state.temperature_k - GAS_TEMPERATURE_FLOOR_K)
+}
+
 /// Advances a gas volume by `dt_s`, keeping mass and energy.
 ///
 /// `inflows` are the flows that enter, each `(kg/s, K)` with the temperature it arrives

@@ -5,7 +5,7 @@ use mbd_core::{AmbientGas, GasComposition, GasSpecies};
 
 use super::{
     GAS_TEMPERATURE_CEILING_K, GAS_TEMPERATURE_FLOOR_K, GasVolumeSpec, GasVolumeState,
-    gas_pressure_pa, step_gas_volume,
+    gas_outflow_limit_kg, gas_pressure_pa, step_gas_volume,
 };
 use crate::error::SystemsError;
 
@@ -67,6 +67,63 @@ fn pressure_follows_the_gas_law() {
     };
     let pressure_pa = gas_pressure_pa(&chamber, &held, r).unwrap();
     assert!(close(pressure_pa, (1.2 / 0.75) * r * 288.0, 1e-14));
+}
+
+#[test]
+fn the_most_a_volume_can_give_leaves_the_rest_at_the_floor_temperature() {
+    // Helium, γ = 5/3; 4.99 kg at 300 K; the floor is 1 K.
+    //   Δm = m (T − T_f) / (γ T − T_f) = 4.99 · 299 / 499 = 2.99 kg
+    // The energy, over c_v: 4.99 · 300 = 1497 kg·K held, γ · 2.99 · 300 = 1495 kg·K
+    // taken, 2 kg·K left with the 2 kg that stay: 1 K.
+    let gas = helium();
+    let gamma = gas.adiabatic_index();
+    let held = GasVolumeState {
+        mass_kg: 4.99,
+        temperature_k: 300.0,
+    };
+    let limit_kg = gas_outflow_limit_kg(&held, &gas).unwrap();
+    assert!(close(limit_kg, 2.99, 1e-14));
+    let left_kg_k = 4.99 * 300.0 - gamma * limit_kg * 300.0;
+    assert!(close(
+        left_kg_k / (4.99 - limit_kg),
+        GAS_TEMPERATURE_FLOOR_K,
+        1e-12
+    ));
+
+    // Just under 1/γ of the gas, and in proportion to it.
+    assert!(limit_kg < 4.99 / gamma);
+    assert!(limit_kg > 0.998 * 4.99 / gamma);
+    let twice = GasVolumeState {
+        mass_kg: 9.98,
+        ..held
+    };
+    assert!(close(
+        gas_outflow_limit_kg(&twice, &gas).unwrap(),
+        5.98,
+        1e-14
+    ));
+
+    // Nothing from an empty volume, and nothing from one at the floor temperature.
+    let empty = GasVolumeState {
+        mass_kg: 0.0,
+        ..held
+    };
+    assert_eq!(gas_outflow_limit_kg(&empty, &gas).unwrap(), 0.0);
+    let coldest = GasVolumeState {
+        temperature_k: GAS_TEMPERATURE_FLOOR_K,
+        ..held
+    };
+    assert_eq!(gas_outflow_limit_kg(&coldest, &gas).unwrap(), 0.0);
+
+    // A state that is not one, and a vacuum, are refused.
+    for (mass_kg, temperature_k) in [(-1.0, 300.0), (f64::NAN, 300.0), (1.0, 0.5), (1.0, 2.0e4)] {
+        let bad = GasVolumeState {
+            mass_kg,
+            temperature_k,
+        };
+        assert!(gas_outflow_limit_kg(&bad, &gas).is_err());
+    }
+    assert!(gas_outflow_limit_kg(&held, &AmbientGas::VACUUM).is_err());
 }
 
 #[test]

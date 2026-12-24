@@ -2,16 +2,20 @@
 //!
 //! These are the parts a manifold fed by several sources, a pressurised compartment with
 //! outflow valves and a leak, a storage bottle, an inflatable boot or a blow-down bottle
-//! are made of. The parts do not know each other; a host wires them, each step:
+//! are made of. The parts do not know each other; a host wires them, each step, in the
+//! four steps of this recipe:
 //!
-//! 1. read the pressure of every volume with [`gas_pressure_pa`];
-//! 2. work out the flow of every orifice, valve and regulator from those pressures with
-//!    [`orifice_flow_kg_s`], [`orifice_flow_between_kg_s`] and [`regulator_flow_kg_s`];
-//! 3. step every volume with [`step_gas_volume`], giving it the flows that enter it, each
-//!    with the temperature of the volume it left, and the sum of the flows that leave it.
+#![doc = concat!("```\n", include_str!("pneumatic/recipe.rs"), "```")]
 //!
-//! What leaves one volume at its temperature enters the next with that temperature, so
-//! mass and energy are kept over the whole set whatever its shape.
+//! A host lists the flows of its orifices with `orifice_flows`, adds one `Flow` for each
+//! regulator, each leak to the outside and each supply from outside
+//! ([`regulator_flow_kg_s`] and [`orifice_flow_kg_s`] give them), and calls
+//! `step_volumes`. The tests of this crate compile and run the recipe as it stands here.
+//!
+//! Every flow enters one volume with the temperature it left another at, and no volume
+//! gives more than [`gas_outflow_limit_kg`] allows, so a set keeps its mass and its
+//! energy to rounding in every step, whatever its shape and whether a flow was cut
+//! short or not. What crosses the outer boundary of the set is in the list of flows.
 //!
 //! The gas is an ideal gas with constant specific heats. Its kind is given by an
 //! [`AmbientGas`](mbd_core::AmbientGas): the composition of that description gives the gas
@@ -40,7 +44,7 @@ pub use orifice::{
 pub use regulator::{RegulatorSpec, regulator_flow_kg_s};
 pub use volume::{
     GAS_TEMPERATURE_CEILING_K, GAS_TEMPERATURE_FLOOR_K, GasVolumeSpec, GasVolumeState,
-    GasVolumeStepOutput, gas_pressure_pa, step_gas_volume,
+    GasVolumeStepOutput, gas_outflow_limit_kg, gas_pressure_pa, step_gas_volume,
 };
 
 /// Gas constant, J/(kg·K), and ratio of specific heats of `gas`, in that order.
