@@ -1,5 +1,5 @@
 use super::{ampere, assert_close, consumer, feeder, limited, network, source, tie, volt};
-use crate::electrical::{BranchKind, ElectricalNetwork, LoadLaw};
+use crate::electrical::{BranchKind, LoadLaw};
 
 #[test]
 fn constant_power_load_meets_its_closed_form() {
@@ -17,7 +17,6 @@ fn constant_power_load_meets_its_closed_form() {
     assert_close(ampere(&solution, 11), 560.0 / v, 1e-12);
     assert_close(solution.load_power_w[0], 560.0, 1e-12);
     assert!(solution.settled);
-    assert!(solution.sweeps <= ElectricalNetwork::MAX_SWEEPS);
 }
 
 #[test]

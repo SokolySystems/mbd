@@ -1,19 +1,22 @@
 use alloc::vec::Vec;
 
-/// Share of the conductance a bus bar had on its own diagonal under which its pivot
+/// Share of the conductance written on a bus bar's own diagonal under which its pivot
 /// counts as gone.
 ///
-/// Rounding leaves about `1e-16` of the conductances of a group of bus bars that
-/// nothing holds to the reference on the last pivot of that group; a pivot that means
-/// something stands far above this floor.
+/// Elimination takes from each diagonal what the bus bars before it already carry.
+/// What is left is the conductance that holds the bus bar from there on. When it is
+/// this small a share of what was written, rounding has eaten it, and no voltage
+/// read off it means anything.
 const PIVOT_FLOOR: f64 = 1.0e-12;
 
-/// The nodal equations `G·v = i` of one sweep: a dense matrix of conductances, one row
-/// for each bus bar, with the injected currents as its last column.
+/// The nodal equations `G·v = i` of one linear solve: a dense matrix of conductances,
+/// one row for each bus bar, with the injected currents as its last column.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct NodalSystem {
     size: usize,
     rows: Vec<Vec<f64>>,
+    /// Conductance written on each diagonal, S, before any slope was taken off it.
+    own: Vec<f64>,
 }
 
 impl NodalSystem {
@@ -23,16 +26,39 @@ impl NodalSystem {
         Self {
             size,
             rows: (0..size).map(|_| alloc::vec![0.0; width]).collect(),
+            own: alloc::vec![0.0; size],
         }
     }
 
     /// Adds `siemens` to the entry of `row` and `column`.
-    pub(super) fn add_conductance(&mut self, row: usize, column: usize, siemens: f64) {
+    fn add(&mut self, row: usize, column: usize, siemens: f64) {
         if column < self.size
             && let Some(slot) = self.rows.get_mut(row).and_then(|r| r.get_mut(column))
         {
             *slot += siemens;
         }
+    }
+
+    /// Writes a conductance of `siemens` between `node` and the reference.
+    pub(super) fn add_to_reference(&mut self, node: usize, siemens: f64) {
+        self.add(node, node, siemens);
+        if let Some(slot) = self.own.get_mut(node) {
+            *slot += siemens;
+        }
+    }
+
+    /// Writes a conductance of `siemens` between the nodes `from` and `to`.
+    pub(super) fn add_between(&mut self, from: usize, to: usize, siemens: f64) {
+        self.add_to_reference(from, siemens);
+        self.add_to_reference(to, siemens);
+        self.add(from, to, -siemens);
+        self.add(to, from, -siemens);
+    }
+
+    /// Writes a current out of `node` that falls by `siemens` for each volt the node
+    /// rises: the opposite of a conductance to the reference.
+    pub(super) fn add_falling(&mut self, node: usize, siemens: f64) {
+        self.add(node, node, -siemens);
     }
 
     /// Adds `ampere` to the current injected into `node`.
@@ -43,40 +69,42 @@ impl NodalSystem {
         }
     }
 
-    /// Conductance written on the diagonal of `node` so far, S.
-    pub(super) fn diagonal(&self, node: usize) -> f64 {
-        self.entry(node, node)
-    }
-
-    /// Solves for the voltages by Gaussian elimination with partial pivoting.
+    /// Solves for the voltages of the bus bars marked in `held`; every other bus bar
+    /// keeps the voltage it has in `volts`. `None` when a pivot is gone.
     ///
-    /// A bus bar whose pivot is gone, because nothing holds it to the reference, reads
-    /// 0 V. The work is fixed by the size, and no voltage comes from a division by
-    /// zero.
-    pub(super) fn solve(mut self) -> Vec<f64> {
-        let size = self.size;
-        let mut own: Vec<f64> = (0..size).map(|k| self.entry(k, k).abs()).collect();
-        for k in 0..size {
-            let mut best = k;
-            let mut best_size = self.entry(k, k).abs();
-            for row in k.saturating_add(1)..size {
-                let candidate = self.entry(row, k).abs();
-                if candidate > best_size {
-                    best = row;
-                    best_size = candidate;
-                }
-            }
-            if best != k {
-                self.rows.swap(k, best);
-                own.swap(k, best);
-            }
-            let floor = PIVOT_FLOOR * own.get(k).copied().unwrap_or(0.0);
-            if best_size.is_nan() || best_size <= floor {
-                self.pin_to_zero(k);
+    /// The rows are eliminated in their own order without pivoting. The matrix of a
+    /// network of conductances is symmetric with nothing positive off its diagonal,
+    /// and elimination in any order keeps it so; every pivot is then the conductance
+    /// left between its bus bar and the reference. A pivot at or under zero tells
+    /// that the matrix is not positive definite, which only the falling currents of
+    /// constant-power loads can bring about.
+    pub(super) fn solve(mut self, held: &[bool], volts: &[f64]) -> Option<Vec<f64>> {
+        for (k, _) in held.iter().enumerate().filter(|&(_, &is_held)| is_held) {
+            let pivot = self.entry(k, k);
+            let floor = PIVOT_FLOOR * self.own.get(k).copied().unwrap_or(0.0);
+            if pivot.is_nan() || pivot <= floor {
+                return None;
             }
             self.eliminate_below(k);
         }
-        self.back_substitute()
+        let mut solved = volts.to_vec();
+        for (k, _) in held
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|&(_, &is_held)| is_held)
+        {
+            let row = self.rows.get(k)?;
+            let known = row
+                .iter()
+                .zip(solved.iter())
+                .skip(k.saturating_add(1))
+                .fold(0.0, |sum, (siemens, volt)| sum + siemens * volt);
+            let injected = row.get(self.size).copied()?;
+            let pivot = row.get(k).copied()?;
+            *solved.get_mut(k)? = (injected - known) / pivot;
+        }
+        Some(solved)
     }
 
     /// Entry of `row` and `column`, 0.0 outside the matrix.
@@ -86,15 +114,6 @@ impl NodalSystem {
             .and_then(|r| r.get(column))
             .copied()
             .unwrap_or(0.0)
-    }
-
-    /// Replaces the equation in row `node` by `v = 0`.
-    fn pin_to_zero(&mut self, node: usize) {
-        if let Some(row) = self.rows.get_mut(node) {
-            for (column, slot) in row.iter_mut().enumerate() {
-                *slot = if column == node { 1.0 } else { 0.0 };
-            }
-        }
     }
 
     /// Clears column `k` in the rows below row `k`.
@@ -118,29 +137,5 @@ impl NodalSystem {
                 *slot -= factor * above;
             }
         }
-    }
-
-    /// Reads the voltages off the eliminated rows, last bus bar first.
-    fn back_substitute(&self) -> Vec<f64> {
-        let size = self.size;
-        let mut volts = alloc::vec![0.0; size];
-        for k in (0..size).rev() {
-            let Some(row) = self.rows.get(k) else {
-                continue;
-            };
-            let known = row
-                .iter()
-                .zip(volts.iter())
-                .skip(k.saturating_add(1))
-                .fold(0.0, |sum, (siemens, volt)| sum + siemens * volt);
-            let injected = row.get(size).copied().unwrap_or(0.0);
-            let pivot = row.get(k).copied().unwrap_or(0.0);
-            if pivot != 0.0
-                && let Some(slot) = volts.get_mut(k)
-            {
-                *slot = (injected - known) / pivot;
-            }
-        }
-        volts
     }
 }

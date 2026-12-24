@@ -15,43 +15,47 @@
 //! # How a solve goes
 //!
 //! Nodal analysis: the unknowns are the bus-bar voltages, with one equation of
-//! Kirchhoff's current law for each. One-way links, current limits and loads that are
-//! not plain resistances make the equations nonlinear, so they are solved as a bounded
-//! run of linear solves in a fixed order:
+//! Kirchhoff's current law for each. One-way links, current limits and terminals that
+//! take no current make the equations linear only in pieces, and constant-power loads
+//! bend them. A solve follows the voltages down one path from above:
 //!
 //! 1. Reach. A bus bar is live when a terminal that can give current hangs on it by a
 //!    closed feeder, or when a live bus bar reaches it through closed ties, a one-way
 //!    link being passable from `from` to `to` alone. Every other bus bar is dead: it
 //!    reads 0 V, and nothing on it or joined to it carries current.
-//! 2. Start. Every one-way link between live bus bars conducts, every terminal is its
-//!    voltage behind its resistance (one that neither gives nor takes current is left
-//!    out), and every load draws. A constant-power load is taken at the highest
-//!    open-circuit voltage of the network, which no bus bar exceeds, so the voltages
-//!    of the sweeps come down on the solution from above.
-//! 3. Sweep, at most [`ElectricalNetwork::MAX_SWEEPS`] times. The equations of all bus
-//!    bars are written in the order the bus bars were added and solved by Gaussian
-//!    elimination with partial pivoting on a dense matrix. Then, in this order:
-//!    - a one-way link that would carry current backwards blocks, and a blocked one
-//!      whose `from` stands above its `to` conducts again;
-//!    - a terminal asked for more than `limit_a` becomes a source of that current, and
-//!      turns back when its bus bar rises above the voltage at which it gives
-//!      `limit_a`; one that does not accept current blocks while its bus bar stands
-//!      above it;
-//!    - if no link and no terminal changed, a constant-current or constant-power load
-//!      left with less than its least voltage is shed, and stays shed for the rest of
-//!      the solve;
-//!    - a constant-power load still drawing is taken again at the voltage found:
-//!      Newton's tangent, made shallower where the tangents of all such loads would
-//!      together cancel more than half of what holds their bus bars to the reference,
-//!      so that the matrix stays positive definite.
+//! 2. Start. Every live bus bar is put at the highest voltage with no current among
+//!    the terminals that can give current. No terminal gives current there, so no bus
+//!    bar has current to spare, and the solution lies at or below these voltages on
+//!    every bus bar. Every one-way link counts as conducting. A terminal that neither
+//!    gives nor takes current is left out.
+//! 3. Descend. Each step writes the linear network of the states the elements are in,
+//!    a constant-power load as its current and Newton's tangent at the present
+//!    voltages, and solves it by Gaussian elimination on a dense matrix, the bus bars
+//!    in the order they were added. The voltages then move towards that solution along
+//!    a straight line, but only as far as the first limit that any element reaches on
+//!    the way: a one-way link at no current, a terminal at its limit current or at no
+//!    current. Only what reached its limit changes state, and the next step starts
+//!    there. A step that reaches no limit ends the descent; with constant-power loads
+//!    it is taken again until it no longer moves the voltages. Bus bars that nothing
+//!    holds, with no terminal under its limit and no resistance on them, are moved
+//!    before the others: they rise or fall with the current left over on them until an
+//!    element reaches a limit, and with none left over they come down until a link
+//!    feeds them or they reach 0 V.
+//! 4. Shed. A constant-current or constant-power load holds only while its bus bar
+//!    stands at or above the voltage that leaves it its least voltage past its feeder.
+//!    The voltages of a descent stand at or above the solution, so the first load
+//!    whose bus bar comes under that voltage cannot hold beside the others. It is
+//!    shed, and the descent starts again from the top.
+//! 5. Report. Currents and powers are read off the voltages found by the law of each
+//!    element alone. They are then checked: every figure finite, every bus bar between
+//!    0 V and the voltage of the start, no load under its least voltage, and at every
+//!    bus bar no more current left over than a microampere and one part in 10⁹ of the
+//!    currents that meet there. A result that fails a check is an error. So is a descent that takes more than 64
+//!    steps and 16 for each tie, terminal and load, and a matrix whose conductances
+//!    lie too far apart for the arithmetic.
 //!
-//!    A sweep that changes nothing ends the solve.
-//! 4. Report. Voltages and currents are those of the last linear solve, so they obey
-//!    Kirchhoff's current law for the states that solve was written with.
-//!    [`NetworkSolution::settled`] tells whether the last sweep changed nothing.
-//!
-//! The work of a solve is bounded by that many eliminations of a matrix as large as
-//! the number of bus bars, and the same input gives the same bits.
+//! A solve therefore ends for every input, with a settled solution or with an error
+//! and the network unchanged, and the same input gives the same bits.
 
 use alloc::vec::Vec;
 
@@ -59,8 +63,12 @@ use mbd_core::ComponentId;
 
 use crate::error::{SystemsError, check_non_negative, check_positive};
 
+mod circuit;
 mod device;
+mod equations;
 mod linear;
+mod loose;
+mod path;
 mod solve;
 
 /// A bus bar of a direct-current network.
@@ -263,10 +271,10 @@ pub struct NetworkSolution {
     /// were given.
     pub load_power_w: Vec<f64>,
     /// Linear solves made.
-    pub sweeps: u8,
-    /// Whether the last sweep changed no link, terminal or load. When false the
-    /// network was still moving after [`ElectricalNetwork::MAX_SWEEPS`] sweeps and the
-    /// figures are those of its last linear solve.
+    pub sweeps: u32,
+    /// Whether every link, terminal and load agrees with the voltages reported.
+    /// Always true: a solve that cannot bring them to agree is an error and gives
+    /// no solution.
     pub settled: bool,
 }
 
@@ -296,9 +304,6 @@ pub struct ElectricalNetwork {
 }
 
 impl ElectricalNetwork {
-    /// Most linear solves one [`ElectricalNetwork::solve`] makes.
-    pub const MAX_SWEEPS: u8 = 8;
-
     /// Creates a network with no bus bars.
     pub fn new() -> Self {
         Self::default()
@@ -375,17 +380,30 @@ impl ElectricalNetwork {
     /// Solves every island of joined bus bars for this instant.
     ///
     /// Each terminal and each load names its own feeder, and a feeder carries one of
-    /// them. One-way links, current limits and loads that are not resistances are
-    /// settled by at most [`ElectricalNetwork::MAX_SWEEPS`] linear solves in a fixed
-    /// order, so the work is bounded and the same input gives the same bits. The
-    /// currents found are also written to the branch states. Nothing is changed when
-    /// the input is refused.
+    /// them. The solution returned is settled: every one-way link, current limit and
+    /// load agrees with its voltages, and the currents at every bus bar add up to
+    /// nothing. The currents found are also written to the branch states. A network
+    /// that cannot be brought to that within the bounded work of a solve is refused
+    /// with [`SystemsError::Rejected`]. Nothing is changed when the input or the
+    /// network is refused, and the same input gives the same bits.
     pub fn solve(
         &mut self,
         terminals: &[SourceTerminal],
         loads: &[NetworkLoad],
     ) -> Result<NetworkSolution, SystemsError> {
-        solve::solve(self, terminals, loads)
+        solve::solve(self, terminals, loads, None)
+    }
+
+    /// [`ElectricalNetwork::solve`] with `steps` as the most steps a descent may
+    /// take, so that a test can see a solve run out of them.
+    #[cfg(test)]
+    pub(crate) fn solve_within(
+        &mut self,
+        terminals: &[SourceTerminal],
+        loads: &[NetworkLoad],
+        steps: usize,
+    ) -> Result<NetworkSolution, SystemsError> {
+        solve::solve(self, terminals, loads, Some(steps))
     }
 
     /// Place of `bus` among the bus bars.
