@@ -280,15 +280,14 @@ fn flow_of(
     let (cell_a, terminal_v, loss_w) = if is_open(state.fault) {
         (0.0, 0.0, 0.0)
     } else if is_shorted(state.fault) {
-        let short_a = if state.charge_ah > 0.0 {
-            source_v / ohm
-        } else {
-            0.0
-        };
+        // The cells drive what they can through the short for as long as the charge
+        // lasts, and all their power is heat. The posts stand at what the current
+        // pushed into them loses in the resistance.
+        let short_a = (source_v / ohm).min(held_a);
         (
             short_a,
-            0.0,
-            (short_a * short_a + current_a * current_a) * ohm,
+            0.0 - current_a * ohm,
+            source_v * short_a + current_a * current_a * ohm,
         )
     } else {
         (

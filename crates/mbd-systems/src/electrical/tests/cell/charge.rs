@@ -166,3 +166,41 @@ fn charge_that_is_not_stored_heats_the_battery() {
     assert_close(output.heat_w, 56.0 + 96.0, 1e-9);
     assert_eq!(state.charge_ah, 20.0);
 }
+
+#[test]
+fn shorted_battery_shows_the_voltage_its_bus_bar_has() {
+    let spec = spec();
+    // 100 A pushed into the short through its 0.02 ohm stand 2 V on the posts.
+    let mut state = faulted(FaultState::ShortCircuit);
+    let output = step_battery_circuit(&spec, &mut state, -100.0, WARM_K, 0.0, 1.0).unwrap();
+    assert_close(output.terminal_v, 2.0, 1e-12);
+    // On a source of 28 V behind 0.02 ohm the network finds 14 V, and so does the step.
+    let mut state = faulted(FaultState::ShortCircuit);
+    let feed = SourceTerminal {
+        open_circuit_v: 28.0,
+        limit_a: SourceTerminal::NO_LIMIT_A,
+        accepts_current: true,
+        ..generator(0.02)
+    };
+    let shorted = battery_terminal(&spec, &state, BranchId(2)).unwrap();
+    let solution = one_bus(&[feed, shorted]);
+    let bus_v = solution.voltage_v(BusId(1)).unwrap();
+    assert_close(bus_v, 14.0, 1e-12);
+    let current_a = solution.terminal_current_a[1];
+    let output = step_battery_circuit(&spec, &mut state, current_a, WARM_K, 0.0, 1.0).unwrap();
+    assert_close(output.terminal_v, bus_v, 1e-12);
+}
+
+#[test]
+fn shorted_battery_burns_no_more_than_it_holds() {
+    let spec = spec();
+    // Half full it drives 24 V / 0.035 ohm through the short, 686 A, and 20 A·h last
+    // for 105 s. In a step of 1000 s it burns those 20 A·h at 24 V, and no more.
+    let mut state = BatteryCircuitState {
+        charge_ah: 20.0,
+        ..faulted(FaultState::ShortCircuit)
+    };
+    let output = step_battery_circuit(&spec, &mut state, 0.0, WARM_K, 0.0, 1000.0).unwrap();
+    assert_close(output.heat_w * 1000.0, 24.0 * 20.0 * 3600.0, 1e-12);
+    assert_eq!(state.charge_ah, 0.0);
+}
