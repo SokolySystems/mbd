@@ -38,9 +38,10 @@ pub use electrical::{
 };
 pub use error::SystemsError;
 pub use fluid::{
-    CgTrimController, FeedAvailability, FeedRegime, FluidNetwork, FluidSpecies, FluidStepOutput,
-    SloshModeSpec, TankGeometry, TankId, TankSpec, TankState, TankStepInput, TankStepOutput,
-    TransferLineSpec, TransferLineState, step_tank,
+    BoostPumpSpec, CgTrimController, CrossfeedSpec, FeedAvailability, FeedDemand, FeedInput,
+    FeedLineOutput, FeedLineSpec, FeedRegime, FeedSystemSpec, FluidNetwork, FluidSpecies,
+    FluidStepOutput, JetPumpSpec, SloshModeSpec, TankGeometry, TankId, TankSpec, TankState,
+    TankStepInput, TankStepOutput, TransferLineSpec, TransferLineState, step_feed, step_tank,
 };
 pub use payload::{drop_payload_mass, transfer_payload_mass};
 pub use propulsion::{

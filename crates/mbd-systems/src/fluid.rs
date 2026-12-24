@@ -1,3 +1,4 @@
+mod feed;
 mod geometry;
 mod network;
 mod species;
@@ -8,6 +9,10 @@ mod trim;
 #[cfg(test)]
 mod tests;
 
+pub use feed::{
+    BoostPumpSpec, CrossfeedSpec, FeedDemand, FeedInput, FeedLineOutput, FeedLineSpec,
+    FeedSystemSpec, JetPumpSpec, step_feed,
+};
 pub use geometry::TankGeometry;
 pub use network::{FluidNetwork, FluidStepOutput, TransferLineSpec, TransferLineState};
 pub use species::FluidSpecies;
