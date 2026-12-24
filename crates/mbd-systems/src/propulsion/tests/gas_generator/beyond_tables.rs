@@ -227,3 +227,29 @@ fn the_flattest_tables_accepted_still_bound_the_rotor() {
     advance(&spec, &mut state, &input, TWO_MINUTES);
     assert!((state.speed_rad_s / spec.full_speed_rad_s - 2.0).abs() < 1e-9);
 }
+
+#[test]
+fn a_load_does_not_lower_the_bound_on_the_speed() {
+    // Drag as the square of the speed, 50 N·m at the last point, sustaining fuel as flat
+    // as is accepted, twice its last value burnt, and a load of 45 N·m on the shaft.
+    let mut spec = small_core();
+    spec.drag_nm = table(&[(0.0, 0.0), (0.5, 12.5), (0.9, 40.5), (1.0, 50.0)]);
+    spec.sustain_fuel_kg_s = table(&[(0.0, 0.01), (0.5, 0.093_75), (1.0, 0.125)]);
+    let mut state = at_the_last_point(true);
+    let input = GasGeneratorStepInput {
+        fuel_kg_s: 0.25,
+        shaft_torque_nm: -45.0,
+        ..nothing_given()
+    };
+    let (report, top_rad_s) = advance(&spec, &mut state, &input, 5 * TWO_MINUTES);
+
+    // At 1 + x times full speed the drag is 50 + 95 x and the turbine gives 2 / (1 + x / 2)
+    // of it. What is over carries the load where 47.5 x² - 47.5 x - 5 = 0, x = 1.096.
+    let settled = 1.0 + 0.5 * (1.0 + (1.0_f64 + 20.0 / 47.5).sqrt());
+    let speed_fraction = state.speed_rad_s / spec.full_speed_rad_s;
+    assert!((speed_fraction - settled).abs() < 1e-9, "{speed_fraction}");
+    assert!(report.acceleration_rad_s2.abs() < 1e-6);
+    // With the load taken off, r would be 2 - 45 / 50 = 1.1 and the bound 1.2. It is
+    // 2 * 2 - 1 = 3, from the fuel alone.
+    assert!(speed_fraction > 1.2 && top_rad_s < 3.0 * spec.full_speed_rad_s);
+}

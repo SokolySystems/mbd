@@ -5,9 +5,10 @@ use crate::error::SystemsError;
 /// How steep the last segment of a table of drag or of sustaining fuel must be at least,
 /// as a share of the slope of a line from rest to its last point.
 ///
-/// This is what bounds a rotor above its tables. Take the torque on its shaft over the
-/// drag of the last point, and the fuel it burns over the sustaining fuel of the last
-/// point, and call the sum of the two `r`. Along segments this steep or steeper a rotor
+/// This is what bounds a rotor above its tables. Take the torque that drives its shaft
+/// over the drag of the last point, and the fuel it burns over the sustaining fuel of the
+/// last point, and call the sum of the two `r`; a torque that loads the shaft counts as
+/// none, because it does not grow with the drag. Along segments this steep or steeper a rotor
 /// with `r` above one settles at no more than `1 + (r - 1) / LEAST_END_RISE` times the
 /// speed of the last point, here `2 r - 1`: by then the drag has risen so far that the
 /// torque and the turbine together no longer beat it.
@@ -63,7 +64,8 @@ pub(super) fn check_end(name: &'static str, table: &PiecewiseLinear) -> Result<(
         detail: alloc::format!(
             "{name} ends too flat to hold the rotor above its last point: the last segment \
              rises by {slope} per unit of speed fraction to {last_value} at {last_speed}, less \
-             than {LEAST_END_RISE} of the slope from rest to that point"
+             than {LEAST_END_RISE} of the slope from rest to that point; add a point at a \
+             higher speed"
         ),
     })
 }

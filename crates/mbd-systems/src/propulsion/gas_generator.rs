@@ -23,10 +23,12 @@ pub const MAX_GAS_RISE_K: f64 = 2_000.0;
 /// fuel than the last point takes, it settles at a higher speed instead of speeding up
 /// without end. The segment must rise at least half as steeply as a line from rest to the
 /// last point. Then the rotor settles at no more than `2 r - 1` times the speed of the
-/// last point (of the higher one, where the two tables end apart), with `r` the shaft
-/// torque over the last drag plus the burnt fuel over the last sustaining fuel, where that
+/// last point (of the higher one, where the two tables end apart), with `r` the burnt
+/// fuel over the last sustaining fuel plus the shaft torque over the last drag, where that
 /// is above one: a tenth more fuel than the last point takes ends within a fifth of its
-/// speed.
+/// speed. Only a torque that drives the rotor counts in `r`. A load lowers the speed it
+/// settles at but not this bound: a load that stays the same weighs less and less against
+/// a drag that rises, so little of it may be left where the rotor settles.
 ///
 /// The air holds its last value above its last point: the core is taken to move no more
 /// air than there. So the fuel that can burn stops rising while the fuel that holds the
