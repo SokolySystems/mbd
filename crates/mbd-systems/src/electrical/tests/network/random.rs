@@ -3,6 +3,7 @@ use super::*;
 mod chains;
 mod light;
 mod range;
+mod retried;
 
 /// Numbers that are the same on every machine: a linear congruential generator of 64
 /// bits, read from its upper bits.
@@ -258,9 +259,17 @@ impl Seen {
     }
 }
 
-/// Solves `case` and fails unless the solution has all that every solution must have.
-/// `left_a` is the current that may be left over at a bus bar.
+/// Solves `case` and fails unless the solution satisfies every law.
 fn check(case: &mut Case, left_a: f64, seen: &mut Seen) {
+    check_with(case, left_a, retried::Attempt::First, seen);
+}
+
+fn check_with(
+    case: &mut Case,
+    left_a: f64,
+    attempt: retried::Attempt,
+    seen: &mut Seen,
+) -> NetworkSolution {
     let mut again = case.net.clone();
     let solution = case.net.solve(&case.terminals, &case.loads).unwrap();
     assert!(solution.settled);
@@ -320,9 +329,10 @@ fn check(case: &mut Case, left_a: f64, seen: &mut Seen) {
             assert!((state.current_a - ohms_law).abs() <= 1e-12 * size);
         }
     }
-    check_terminals(case, &solution, seen);
+    check_terminals(case, &solution, attempt, seen);
     check_loads(case, &solution, seen);
     check_shedding(case, &solution);
+    solution
 }
 
 /// The lists the other way round give the same bits, and no load that was shed
@@ -354,11 +364,16 @@ fn check_shedding(case: &Case, solution: &NetworkSolution) {
     }
 }
 
-/// Every terminal within its limit, none giving the wrong way, each on its own law.
-fn check_terminals(case: &Case, solution: &NetworkSolution, seen: &mut Seen) {
+fn check_terminals(
+    case: &Case,
+    solution: &NetworkSolution,
+    attempt: retried::Attempt,
+    seen: &mut Seen,
+) {
     let terminals = case.terminals.iter().zip(&case.closed);
     for ((terminal, &closed), &current) in terminals.zip(&solution.terminal_current_a) {
-        assert!(current <= terminal.limit_a);
+        let limit_a = attempt.limit_a(terminal.limit_a);
+        assert!(current <= limit_a, "{current} A exceeds {limit_a} A");
         if !terminal.accepts_current {
             assert!(current >= 0.0);
         }
@@ -375,7 +390,7 @@ fn check_terminals(case: &Case, solution: &NetworkSolution, seen: &mut Seen) {
             .find(|(spec, _)| spec.id == terminal.branch);
         let bus_v = solution.voltage_v(bus.unwrap().0.from).unwrap();
         let free = (terminal.open_circuit_v - bus_v) / terminal.resistance_ohm;
-        let mut law = free.min(terminal.limit_a);
+        let mut law = free.min(limit_a);
         if !terminal.accepts_current {
             law = law.max(0.0);
         }
@@ -384,7 +399,7 @@ fn check_terminals(case: &Case, solution: &NetworkSolution, seen: &mut Seen) {
             (current - law).abs() <= 1e-12 * size,
             "{current} A for {law} A"
         );
-        if free > terminal.limit_a && terminal.limit_a > 0.0 {
+        if free > limit_a && limit_a > 0.0 {
             seen.at_limit += 1;
         }
         if free < 0.0 && !terminal.accepts_current {

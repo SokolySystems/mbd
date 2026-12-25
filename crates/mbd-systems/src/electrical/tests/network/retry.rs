@@ -1,6 +1,8 @@
 use super::limits::assert_kirchhoff;
 use super::*;
 
+mod service;
+
 /// One-way ring with a turning motor and a limited source on bus 1 feeding a load on
 /// bus 1.
 fn one_way_ring(
