@@ -27,38 +27,41 @@
 //!    terminals that can give current, with closed one-way links conducting. A
 //!    terminal that neither gives nor takes current is left out.
 //! 3. Descend. Unheld groups of bus bars with no voltage reference (no terminal in
-//!    voltage mode and no resistive load) move first: groups with no net current
-//!    leak to 0 V, others drift toward limits. Otherwise each step solves the linear
+//!    voltage mode and no resistive load) move first: groups with no net current leak
+//!    to 0 V, others drift toward limits. Otherwise each step solves the linear
 //!    equations of the present states (constant-power loads by current and Newton
 //!    tangent, bus bars in added order). When the Newton matrix is not positive
-//!    definite, the tangents are scaled down to the largest positive-definite share.
+//!    definite, the tangents are scaled down until it is. The search looks for a large
+//!    share and ends early at one whose step already reaches twice the start voltage.
 //!    Crossings within 10⁻¹² of the step are grouped together, with loads handled
-//!    before supplies; after two steps that move nothing, supplies and links switch
-//!    one at a time. A step with no crossing continues when clamped to twice the start
+//!    before supplies; after two steps that move nothing, supplies and links switch one
+//!    at a time. A step with no crossing continues when clamped to twice the start
 //!    voltage, when not yet settled, or when state disagreements or unfed-group
 //!    corrections apply (a one-way link leaving an unfed group is blocked, and a
 //!    take-only terminal there is removed from the equations).
-//! 4. Shed. A constant-current or constant-power load whose bus-bar cutoff exceeds
-//!    the start voltage starts off. During descent, loads that reach their bus-bar
-//!    cutoff (within 10⁻¹² of the step, taken before supply switches) are shed and
-//!    the descent restarts from the top. When a descent settles, shed loads are
-//!    walked in reverse (last shed first; later feeder first within a group). Any
-//!    load whose bus bar stands below its cutoff at that moment is skipped; each
-//!    remaining load is tried alone beside the held set and kept if that descent
-//!    settles without shedding. Terminals and loads are sorted by feeder order in
-//!    the network, so caller list order changes nothing; bus-bar or tie order can
-//!    still affect which loads stay on at a boundary.
+//! 4. Shed. A constant-current or constant-power load holds down to a band of 10⁻¹² of
+//!    cutoff and bus voltage together below its bus-bar cutoff. One whose cutoff lies
+//!    above the start voltage by more than that band starts off. During descent, loads
+//!    that reach the lower edge of the band (those within 10⁻¹² of the step together,
+//!    before supply switches) are shed and the descent restarts from the top. When a
+//!    descent settles, shed loads are walked in reverse (last shed first; later feeder
+//!    first within a group). Any load whose bus bar stands below its cutoff at that
+//!    moment is skipped; each remaining load is tried alone beside the held set and
+//!    kept if that descent settles without shedding. Terminals and loads are sorted by
+//!    feeder order in the network, so caller list order changes nothing; bus-bar or tie
+//!    order can still affect which loads stay on at a boundary.
 //! 5. Report. Currents and powers are read from each element's law at the voltages
 //!    found and checked: every figure finite, every bus bar between 0 V and the start
-//!    voltage (within 10⁻⁹ of the start voltage), no drawing load more than 10⁻⁹
-//!    below its bus-bar cutoff, and at every bus bar no more current left over than
-//!    10⁻¹² A plus 10⁻⁹ of the currents that meet there. A load counts as served when
-//!    the currents at its bus bar add up within that allowance, so its supply may fall
-//!    short by as much, beside the raise of the limits. Each descent is bounded by 64
-//!    steps plus 16 for each retained closed tie (after ties from dead bus bars are
-//!    removed), each terminal, and each load; `sweeps` counts linear eliminations
-//!    tried across the solve, excluding cached substitutions and unheld-group moves.
-//!    A conductance out of arithmetic range or a failed check is an error.
+//!    voltage (within 10⁻⁹ of the start voltage), no drawing load more than 10⁻⁹ below
+//!    its bus-bar cutoff, and at every bus bar no more current left over than 10⁻¹² A
+//!    plus 10⁻⁹ of the currents that meet there (magnitudes added). That bounds the
+//!    balance of a bus bar and does not say that a load is on: what feeds a drawing
+//!    load may fall short by as much, beside the raise of the limits. Each descent is
+//!    bounded by 64 steps plus 16 for each retained closed tie (after ties from dead
+//!    bus bars are removed), each terminal, and each load; `sweeps` counts linear
+//!    eliminations tried across the solve, excluding cached substitutions and
+//!    unheld-group moves. A conductance out of arithmetic range or a failed check is an
+//!    error.
 //! 6. Retry. Meant to break an exact load-to-limit balance, a rejected first attempt
 //!    runs once more from the top when at least one terminal has a finite positive
 //!    `limit_a` whose product `limit_a * (1.0 + 1.0e-9)` is finite (overflow leaves
@@ -66,7 +69,8 @@
 //!    at once). The retry is checked by the same rules against the raised limits and
 //!    counts only if every fed load (closed feeder on a live bus bar) stays on and
 //!    every drawing load has nonnegative power and load-end voltage (bus voltage less
-//!    current times feeder resistance) at least (1 − 10⁻⁹) of its `least_v`.
+//!    current times feeder resistance) at least (1 − 10⁻⁹) of its `least_v`, where it
+//!    has one, both as computed (see the rounding below).
 //!    Otherwise, or if the retry fails, the first error stands and the network is
 //!    unchanged. A retried terminal current may exceed its original `limit_a` by
 //!    about one part in 10⁹ (rounding can put the ratio slightly above 1 + 10⁻⁹), so
@@ -86,6 +90,13 @@
 //! or a source whose limit is far below that allowance (such as attoamperes, where a
 //! saturated source adds no conductance), a bus-bar voltage can be wrong by volts
 //! while passing every check, on the first attempt or a retry.
+//!
+//! The voltage at a load is the small difference of two large numbers when its feeder
+//! takes nearly the whole bus voltage. It is then good to a few units in the last place
+//! of the bus voltage, about 10⁻¹⁴ V at 28 V, and its power to that times its current:
+//! a load can read 0 W while current flows, or stand under its `least_v` by as much. A
+//! demand so small that its current leaves the range of a number draws nothing or a
+//! wrong amount. This holds for a first attempt and for a retry.
 //!
 //! The order in which bus bars or ties are added can change which loads stay on or
 //! which equilibrium is reached on a boundary or across a range of equilibria. The
@@ -170,7 +181,7 @@ impl SourceTerminal {
 /// behind a feeder that drops nearly the whole bus voltage a first-attempt solve can
 /// hold a load slightly under `least_v`, even at a negative load voltage and negative
 /// power. A retried solve also checks load-end voltage (`>= least_v * (1 - 10⁻⁹)`)
-/// and nonnegative power.
+/// and nonnegative power, as computed: the module says how far rounding can reach.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LoadLaw {
     /// A resistance: lamps, heaters.
@@ -178,7 +189,7 @@ pub enum LoadLaw {
         /// Resistance of the consumer, ohm; above zero.
         ohm: f64,
     },
-    /// A constant power: regulated electronics. It takes nothing below its cutoff.
+    /// A constant power: regulated electronics. It takes nothing once shed.
     Power {
         /// Power it takes, W.
         watt: f64,
@@ -186,7 +197,7 @@ pub enum LoadLaw {
         /// the bus bar on the first attempt, and also at the load end on a retry).
         least_v: f64,
     },
-    /// A constant current. It takes nothing below its cutoff.
+    /// A constant current. It takes nothing once shed.
     Current {
         /// Current it takes, A.
         ampere: f64,
@@ -431,12 +442,12 @@ impl ElectricalNetwork {
     /// behind a feeder dropping nearly the whole bus voltage a held load can sit
     /// slightly under `least_v`, even at a negative voltage and negative power). On a
     /// retry, finite positive current limits are raised (see the module), every fed
-    /// load must stay on, and every drawing load must have nonnegative power and
-    /// load-end voltage at least `(1 - 10⁻⁹) * least_v`. Currents at every bus bar
-    /// add up to nothing within 10⁻¹² A plus 10⁻⁹ of them, and are written to the
-    /// branch states. A network that cannot settle within those bounds is refused with
-    /// [`SystemsError::Rejected`]. Nothing is changed when the input or the network
-    /// is refused, and the same input gives the same bits.
+    /// load must stay on, and every drawing load must have nonnegative power and, where
+    /// it has a `least_v`, a computed load-end voltage of `(1 - 10⁻⁹)` of it. Currents
+    /// at every bus bar add up to nothing within 10⁻¹² A plus 10⁻⁹ of them, and are
+    /// written to the branch states. A network that cannot settle within those bounds
+    /// is refused with [`SystemsError::Rejected`]. Nothing is changed when the input or
+    /// the network is refused, and the same input gives the same bits.
     pub fn solve(
         &mut self,
         terminals: &[SourceTerminal],
