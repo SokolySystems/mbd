@@ -27,3 +27,9 @@ not. `controls` lists the operator controls it has, and is optional.
 ```
 
 CI needs the `wasm32-unknown-unknown` target. `mbd-core` builds without `std`.
+
+## License
+
+Copyright (C) 2026 Fang Luo.
+
+AGPL-3.0-or-later; see [LICENSE](LICENSE).
