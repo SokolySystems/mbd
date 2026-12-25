@@ -5,7 +5,7 @@ mod service;
 
 /// One-way ring with a turning motor and a limited source on bus 1 feeding a load on
 /// bus 1.
-fn one_way_ring(
+pub(super) fn one_way_ring(
     limit_a: f64,
     load_a: f64,
 ) -> ([BranchSpec; 8], [SourceTerminal; 2], [NetworkLoad; 1]) {

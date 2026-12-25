@@ -282,7 +282,7 @@ fn check_with(
 
     // No bus bar above the terminals that can feed it, none below zero.
     let tops = case.tops_v();
-    for (&(bus, bus_v), top_v) in solution.bus_voltage_v.iter().zip(tops) {
+    for (&(bus, bus_v), &top_v) in solution.bus_voltage_v.iter().zip(&tops) {
         assert!(
             bus_v >= 0.0 && bus_v <= top_v * (1.0 + 1e-12),
             "bus {} at {bus_v} V, fed from {top_v} V",
@@ -330,7 +330,7 @@ fn check_with(
         }
     }
     check_terminals(case, &solution, attempt, seen);
-    check_loads(case, &solution, seen);
+    check_loads(case, &solution, &tops, attempt, seen);
     check_shedding(case, &solution);
     solution
 }
@@ -408,10 +408,14 @@ fn check_terminals(
     }
 }
 
-/// Every load either takes nothing or takes what its law says with at least its
-/// least voltage.
-fn check_loads(case: &Case, solution: &NetworkSolution, seen: &mut Seen) {
-    for (load, &power_w) in case.loads.iter().zip(&solution.load_power_w) {
+fn check_loads(
+    case: &Case,
+    sol: &NetworkSolution,
+    tops: &[f64],
+    attempt: retried::Attempt,
+    seen: &mut Seen,
+) {
+    for (load, &power_w) in case.loads.iter().zip(&sol.load_power_w) {
         let (spec, state) = case
             .net
             .branches()
@@ -419,8 +423,9 @@ fn check_loads(case: &Case, solution: &NetworkSolution, seen: &mut Seen) {
             .find(|(spec, _)| spec.id == load.branch)
             .unwrap();
         let current = state.current_a;
-        let bus_v = solution.voltage_v(load.bus).unwrap();
+        let bus_v = sol.voltage_v(load.bus).unwrap();
         let at_load_v = bus_v - current * spec.resistance_ohm;
+        attempt.check_retried_load(case, tops, load, (spec, state), bus_v, power_w);
         assert!(current >= 0.0 && power_w >= 0.0);
         assert_close(power_w, at_load_v * current, 1e-12);
         let least = match load.law {

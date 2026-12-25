@@ -219,3 +219,103 @@ fn retry_succeeds_when_off_loads_sit_behind_open_feeders() {
     assert_eq!(solution.load_power_w[2], 0.0);
     assert_kirchhoff(&net);
 }
+
+/// Builds `U` plus separate bus 4 carrying a 26 V, 1 ohm, 25 A generator and a 1 A load.
+fn load_end_case(
+    feeder_ohm: f64,
+    least_v: f64,
+) -> (ElectricalNetwork, Vec<SourceTerminal>, Vec<NetworkLoad>) {
+    let (mut branches, mut terminals, mut loads) = unheld_fixture();
+    branches.extend([feeder(8, 4, 0.0), feeder(9, 4, feeder_ohm)]);
+    terminals.push(limited(8, 26.0, 1.0, 25.0));
+    loads.push(consumer(
+        4,
+        9,
+        LoadLaw::Current {
+            ampere: 1.0,
+            least_v,
+        },
+    ));
+    (network(&[1, 2, 3, 4], &branches), terminals, loads)
+}
+
+#[test]
+fn retry_below_cutoff_at_load_end_returns_first_error_unchanged() {
+    for (feeder_ohm, least_v) in [
+        (25.000_000_000_01, 1e-12),
+        (25.0, 1e-12),
+        (24.999_999_000_01, 1e-6),
+    ] {
+        let (mut net, terminals, loads) = load_end_case(feeder_ohm, least_v);
+        let mut seed_loads = loads.clone();
+        seed_loads[0].law = LoadLaw::Current {
+            ampere: 50.0,
+            least_v: 18.0,
+        };
+        seed_loads[1].law = LoadLaw::Current {
+            ampere: 0.5,
+            least_v,
+        };
+        let seeded = net.solve(&terminals, &seed_loads).unwrap();
+        assert!(seeded.load_power_w.iter().all(|&p| p > 0.0));
+        assert!(
+            net.branches()
+                .iter()
+                .any(|(_, state)| state.current_a != 0.0)
+        );
+        let before = net.clone();
+        let err = net.solve(&terminals, &loads).unwrap_err();
+        assert_eq!(
+            err,
+            SystemsError::Rejected {
+                detail: String::from("the network did not settle in 208 steps"),
+            }
+        );
+        assert_network_unchanged(&net, &before);
+    }
+}
+
+#[test]
+fn retry_control_at_load_end_still_succeeds() {
+    let (mut net, terminals, loads) = load_end_case(24.0, 1.0);
+    let solution = net.solve(&terminals, &loads).unwrap();
+    assert!(solution.settled);
+    assert_close(volt(&solution, 4), 25.0, 1e-9);
+    assert_close(solution.load_power_w[0], 2300.0, 1e-5);
+    assert_close(solution.load_power_w[1], 1.0, 1e-9);
+    assert_kirchhoff(&net);
+}
+
+#[test]
+fn retry_succeeds_with_fed_zero_demand_load_beside_ring() {
+    let (branches, terminals, loads) = super::one_way_ring(100.0, 100.0);
+    let mut br = branches.to_vec();
+    br.extend([feeder(9, 1, 0.0), feeder(10, 1, 0.0)]);
+    let mut lds = loads.to_vec();
+    lds.extend([
+        consumer(
+            1,
+            9,
+            LoadLaw::Current {
+                ampere: 0.0,
+                least_v: 10.0,
+            },
+        ),
+        consumer(
+            1,
+            10,
+            LoadLaw::Power {
+                watt: 0.0,
+                least_v: 10.0,
+            },
+        ),
+    ]);
+    let mut net = network(&[1, 2, 3, 4], &br);
+    let solution = net.solve(&terminals, &lds).unwrap();
+    assert!(solution.settled);
+    assert_close(volt(&solution, 1), 25.0, 1e-5);
+    assert_close(solution.load_power_w[0], 2500.0, 1e-5);
+    assert_eq!(solution.load_power_w[1], 0.0);
+    assert_eq!(solution.load_power_w[2], 0.0);
+    assert_kirchhoff(&net);
+}
