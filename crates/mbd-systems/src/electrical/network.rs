@@ -55,27 +55,30 @@
 //!    shed, and the descent starts again from the top. When a set of loads holds,
 //!    every load shed on the way is tried once more beside it, the last shed first,
 //!    and stays on if it holds: an early one may have gone only because of loads that
-//!    went after it. The loads left on are a set that holds and that none of the shed
-//!    loads can join. Terminals and loads are taken in the order of their feeders in
-//!    the network, so the order of the two lists changes nothing; of loads that go at
-//!    the same voltage, the one on the later feeder is tried first.
+//!    went after it. The loads left on are a set that holds after each shed load has
+//!    been tried again alone beside them; in another order of the bus bars or on a
+//!    switching boundary, a shed load may still join (on the first attempt too).
+//!    Terminals and loads are taken in the order of their feeders in the network, so
+//!    the order of the two lists changes nothing; of loads that go at the same voltage,
+//!    the one on the later feeder is tried first.
 //! 5. Report. Currents and powers are read off the voltages found by the law of each
 //!    element alone. They are then checked: every figure finite, every bus bar between
-//!    0 V and the voltage of the start, no load under its least voltage, and at every
-//!    bus bar no more current left over than a picoampere and one part in 10⁹ of the
-//!    currents that meet there. A result that fails a check is an error. So is a
-//!    descent that takes more than 64 steps and 16 for each closed tie, terminal and
-//!    load, and a conductance out of the range of the arithmetic.
-//! 6. Retry. When the first attempt ends in a rejection without settling and at least
-//!    one terminal has a finite current limit above zero, the solve runs once more
-//!    from the top by the same method with every finite positive limit raised by one
-//!    part in 10⁹ of itself, checked by the same rules against those raised limits.
-//!    On a retried solve a reported terminal current may therefore exceed its
-//!    original limit by up to one part in 10⁹, which lies within the same share
-//!    already allowed for current balance at a bus bar and keeps every reported
-//!    current mutually consistent. If the retry also fails, the error of the first
-//!    attempt is returned. Every network that settles on the first attempt is
-//!    untouched.
+//!    0 V and the voltage of the start (within 10⁻⁹ of the start voltage), no held
+//!    load more than 10⁻⁹ below its least bus-bar voltage, and at every bus bar no
+//!    more current left over than a picoampere and one part in 10⁹ of the currents
+//!    that meet there. A result that fails a check is an error. So is a descent that
+//!    takes more than 64 steps and 16 for each closed tie, terminal and load, and a
+//!    conductance out of the range of the arithmetic.
+//! 6. Retry. Meant to break an exact load-to-limit balance, any rejection on the first
+//!    attempt runs once more from the top with each finite positive `limit_a` replaced
+//!    by `limit_a * (1.0 + 1.0e-9)` when that product is finite (overflow leaves that
+//!    limit unchanged), checked by the same rules against the raised limits. The retry
+//!    counts only if every fed load (closed feeder on a live bus bar) is still on at
+//!    its end; otherwise, or if the retry fails, the first error stands and the
+//!    network is unchanged. A retried terminal current may exceed its original
+//!    `limit_a` by about one part in 10⁹ (rounding can put the ratio slightly above
+//!    1 + 10⁻⁹), so a host comparing a current with a limit must allow for it. Every
+//!    network that settles on the first attempt is untouched.
 //!
 //! # What is solved
 //!
@@ -88,15 +91,11 @@
 //! circuit is not resolved by raising finite current limits. As a load goes to
 //! nothing, the voltages go to those without it.
 //!
-//! Beside a source behind a very high resistance (around 10⁴ ohm and above), a bus
-//! bar's voltage can be off by what the Kirchhoff current allowance (10⁻¹² A plus
-//! 10⁻⁹ of the currents meeting there) or the 10⁻⁹ retry limit raise makes of that
-//! resistance while still passing every check. For example, a 22.5 V battery behind
-//! 10¹² ohm joined through 10⁻¹² ohm ties to a 28 V, 0.005 ohm, 25 A
-//! current-accepting source carrying a 25 A load can report 27.875 V (5.375 pA into
-//! the battery) where the exact voltage is 22.5 V; beside a 22.5 V, 10⁸ ohm battery
-//! on a retried 100 A limit, the raised 100 nA excess can drive the bus up to the
-//! generator knee at 27.5 V.
+//! The check bounds bus-bar current balance (10⁻¹² A plus 10⁻⁹ of meeting currents),
+//! not bus voltage directly. Beside a very high resistance (around 10⁴ ohm and above)
+//! or a source whose limit is far below that allowance (such as attoamperes, where a
+//! saturated source adds no conductance), a bus-bar voltage can be wrong by volts
+//! while passing every check, on the first attempt or a retry.
 //!
 //! The order in which bus bars or ties are added can also change which loads stay on
 //! or which equilibrium is reached when a network sits on a boundary or admits a range
@@ -151,7 +150,10 @@ pub struct SourceTerminal {
     pub resistance_ohm: f64,
     /// Most current it gives, A; asked for more, its voltage falls as far as it must.
     /// [`SourceTerminal::NO_LIMIT_A`] for a terminal with no limit, 0.0 for one that gives
-    /// nothing and can only take.
+    /// nothing and can only take. On a retried solve (see the module docs) a finite
+    /// positive limit is raised to `limit_a * (1.0 + 1.0e-9)` when finite, so a reported
+    /// current may exceed `limit_a` by about one part in 10⁹ (subject to floating-point
+    /// rounding); a host comparing currents to limits must allow for it.
     pub limit_a: f64,
     /// Whether current may enter it.
     pub accepts_current: bool,
@@ -434,13 +436,14 @@ impl ElectricalNetwork {
     /// Solves every island of joined bus bars for this instant.
     ///
     /// Each terminal and each load names its own feeder, and a feeder carries one of
-    /// them. The solution returned is settled: every one-way link, current limit and
-    /// load agrees with its voltages, and the currents at every bus bar add up to
-    /// nothing within a picoampere and one part in 10⁹ of them. The currents found are
-    /// also written to the branch states. A network that cannot be brought to that
-    /// within the bounded work of a solve is refused with [`SystemsError::Rejected`];
-    /// see the module for the networks that are solved. Nothing is changed when the
-    /// input or the network is refused, and the same input gives the same bits.
+    /// them. The solution returned is settled: every one-way link, current limit
+    /// (raised on a retry; see the module) and load agrees with its voltages, and the
+    /// currents at every bus bar add up to nothing within a picoampere and one part in
+    /// 10⁹ of them. The currents found are also written to the branch states. A network
+    /// that cannot be brought to that within the bounded work of a solve is refused
+    /// with [`SystemsError::Rejected`]; see the module for the networks that are solved.
+    /// Nothing is changed when the input or the network is refused, and the same input
+    /// gives the same bits.
     pub fn solve(
         &mut self,
         terminals: &[SourceTerminal],

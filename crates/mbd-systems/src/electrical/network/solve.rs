@@ -19,7 +19,7 @@ const KIRCHHOFF_FLOOR_A: f64 = 1.0e-12;
 const BOUND_SHARE: f64 = 1.0e-9;
 
 /// Share by which finite positive current limits are raised on a second attempt
-/// when the first attempt is rejected at an exact load-to-limit balance.
+/// when the first attempt is rejected.
 const LIMIT_RAISE: f64 = 1.0e-9;
 
 /// The currents and powers at the voltages a solve found.
@@ -56,8 +56,8 @@ pub(super) fn solve(
                 fallback.steps = steps;
             }
             match fallback.attempt(network, &mut sweeps) {
-                Ok(outcome) => outcome,
-                Err(_) => return Err(first_err),
+                Ok(outcome) if fallback.sinks.iter().all(|sink| !sink.fed || sink.on) => outcome,
+                _ => return Err(first_err),
             }
         }
         Err(err) => return Err(err),
@@ -158,8 +158,8 @@ impl Circuit {
     /// A load shed early may have gone only because of loads that went after it.
     /// Each is put back on at the voltages found and the descent goes on from
     /// there; when it ends with a load under its least voltage, the trial is undone.
-    /// What is left is a set of loads that holds and to which none of the shed loads
-    /// can be added alone.
+    /// What is left is a set of loads that holds after each shed load has been tried
+    /// again alone beside it.
     fn take_back(
         &mut self,
         volts: &mut Volts,

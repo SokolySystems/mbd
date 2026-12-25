@@ -29,7 +29,8 @@ pub struct StarterGeneratorSpec {
     /// regulator makes up for what the armature loses, so this is far less than
     /// `armature_ohm`. It may be zero when the feeder of the machine has resistance.
     pub regulation_ohm: f64,
-    /// Current limit of the regulator, A.
+    /// Current limit of the regulator, A. Passed as [`SourceTerminal::limit_a`] when
+    /// generating; see that field for the retry allowance.
     pub rated_a: f64,
     /// Shaft speed below which the machine cannot generate, rad/s.
     pub cut_in_rad_s: f64,
