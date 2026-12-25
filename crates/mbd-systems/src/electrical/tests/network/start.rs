@@ -90,30 +90,123 @@ fn turning_motor_does_not_hold_up_a_bus_it_cannot_feed() {
     for step in 1..=1000_u32 {
         let contactor_ohm = 1e-6 * f64::from(step);
         for (battery_on, motor_on) in [(1, 2), (2, 1)] {
-            let mut net = network(
-                &[1, 2, 3],
-                &[
-                    feeder(1, battery_on, 0.0),
-                    feeder(2, motor_on, 0.0),
-                    feeder(3, 3, 0.0),
-                    tie(4, 1, 2, contactor_ohm, BranchKind::Link),
-                ],
-            );
+            let branches = [
+                feeder(1, battery_on, 0.0),
+                feeder(2, motor_on, 0.0),
+                feeder(3, 3, 0.0),
+                tie(4, 1, 2, contactor_ohm, BranchKind::Link),
+            ];
             let full = SourceTerminal {
                 accepts_current: false,
                 ..source(1, 22.0, 0.039)
             };
-            let turning = limited(2, 26.2, 0.044, 0.0);
-            let solution = net
-                .solve(&[full, turning, source(3, 28.0, 0.02)], &[])
-                .unwrap();
-            for (bus, volts) in [(1, 22.0), (2, 22.0), (3, 28.0)] {
-                let bus_v = volt(&solution, bus);
-                assert!(
-                    (bus_v - volts).abs() <= 1e-9,
-                    "{contactor_ohm} ohm, battery on {battery_on}: bus {bus} at {bus_v} V"
-                );
+            let turning = SourceTerminal {
+                limit_a: 0.0,
+                ..source(2, 26.2, 0.044)
+            };
+            for (buses, br) in orders(&[1, 2, 3], &branches) {
+                let mut net = network(&buses, &br);
+                let solution = net
+                    .solve(&[full, turning, source(3, 28.0, 0.02)], &[])
+                    .unwrap();
+                for (bus, volts) in [(1, 22.0), (2, 22.0), (3, 28.0)] {
+                    let bus_v = volt(&solution, bus);
+                    assert!(
+                        (bus_v - volts).abs() <= 1e-9,
+                        "{contactor_ohm} ohm, battery on {battery_on}: bus {bus} at {bus_v} V"
+                    );
+                }
             }
         }
+    }
+}
+
+#[test]
+fn unfed_generator_behind_one_way_link_to_idle_battery_stands_at_its_voltage() {
+    // Ground power on a bus bar of its own, an idle battery accepting current on bus 1,
+    // a generator accepting no current on bus 2, and a one-way link from bus 2 to bus 1.
+    // Nothing draws, so the one-way link must block and bus 2 must read 22.5 V.
+    let cases = [
+        (28.0, 0.02, 1e-6, 300.0),
+        (28.0, 0.03, 1e-3, 300.0),
+        (28.0, 0.03, 1e-3, SourceTerminal::NO_LIMIT_A),
+        (28.5, 0.03, 1e-3, 300.0),
+        (28.5, 0.03, 1.1e-6, 300.0),
+        (28.5, 0.03, 1.1e-6, SourceTerminal::NO_LIMIT_A),
+    ];
+    for (ground_v, battery_ohm, tie_ohm, gen_limit_a) in cases {
+        let branches = [
+            feeder(1, 3, 0.0),
+            feeder(2, 1, 0.0),
+            feeder(3, 2, 0.0),
+            tie(4, 2, 1, tie_ohm, BranchKind::OneWay),
+        ];
+        let terminals = [
+            source(1, ground_v, 0.02),
+            source(2, 25.2, battery_ohm),
+            limited(3, 22.5, 0.01, gen_limit_a),
+        ];
+        for (buses, br) in orders(&[3, 1, 2], &branches) {
+            let mut net = network(&buses, &br);
+            let solution = net.solve(&terminals, &[]).unwrap();
+            assert_close(volt(&solution, 1), 25.2, 1e-12);
+            assert_close(volt(&solution, 2), 22.5, 1e-12);
+            assert_close(volt(&solution, 3), ground_v, 1e-12);
+            assert_eq!(ampere(&solution, 4), 0.0);
+        }
+    }
+}
+
+#[test]
+fn loaded_bus_behind_one_way_link_to_idle_battery_drops_to_its_feeders() {
+    // Bus 6 has no source or load and feeds bus 4 (idle battery at 22.39 V) through a
+    // micro-ohm one-way link while buses 1 and 5 are pulled down near 16.69 V by a
+    // turning motor on bus 3 and a load on bus 2. The one-way link 6->4 must block.
+    let branches = [
+        tie(1, 1, 3, 0.001_109_811_667_282_233, BranchKind::OneWay),
+        tie(2, 1, 4, 0.02, BranchKind::OneWay),
+        tie(3, 1, 5, 1.517_874_473_367_168_8e-6, BranchKind::Link),
+        tie(4, 1, 6, 0.05, BranchKind::OneWay),
+        tie(5, 2, 1, 0.05, BranchKind::OneWay),
+        tie(6, 2, 3, 0.214_668_873_546_977_53, BranchKind::OneWay),
+        tie(7, 2, 5, 0.01, BranchKind::Link),
+        tie(8, 3, 1, 0.02, BranchKind::OneWay),
+        tie(9, 3, 2, 0.004_098_572_547_301_252, BranchKind::OneWay),
+        tie(10, 3, 4, 0.001, BranchKind::OneWay),
+        tie(11, 5, 6, 0.002, BranchKind::OneWay),
+        tie(12, 6, 4, 1.264_883_473_967_374_1e-6, BranchKind::OneWay),
+        feeder(13, 1, 0.0),
+        feeder(14, 2, 0.0),
+        feeder(15, 3, 0.0),
+        feeder(16, 4, 0.0),
+        feeder(17, 2, 0.018_615_955_900_970_274),
+    ];
+    let motor = SourceTerminal {
+        limit_a: 0.0,
+        ..source(15, 7.461_008_072_355_516, 0.022_245_152_617_571_037)
+    };
+    let terminals = [
+        source(13, 23.946_150_801_772_017, 0.031_106_121_073_778_74),
+        source(14, 23.098_889_648_267_928, 0.029_909_079_637_889_115),
+        motor,
+        source(16, 22.390_775_992_921_32, 0.049_100_246_369_120_394),
+    ];
+    let loads = [consumer(
+        2,
+        17,
+        LoadLaw::Current {
+            ampere: 8.650_873_255_824_141,
+            least_v: 16.0,
+        },
+    )];
+    for (buses, br) in orders(&[1, 2, 3, 4, 5, 6], &branches) {
+        let mut net = network(&buses, &br);
+        let solution = net.solve(&terminals, &loads).unwrap();
+        let bus6_v = volt(&solution, 6);
+        assert!(
+            bus6_v < 18.0,
+            "buses {buses:?}: bus 6 held up at {bus6_v} V"
+        );
+        assert_eq!(ampere(&solution, 12), 0.0);
     }
 }

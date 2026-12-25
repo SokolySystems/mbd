@@ -8,11 +8,13 @@ use crate::error::SystemsError;
 
 mod backward;
 mod edge;
+mod idle;
 mod laws;
 mod limits;
 mod links;
 mod random;
 mod refusals;
+mod retry;
 mod shedding;
 mod start;
 mod stiff;
@@ -81,6 +83,20 @@ fn network(buses: &[u16], branches: &[BranchSpec]) -> ElectricalNetwork {
         net.add_branch(branch, true).unwrap();
     }
     net
+}
+
+/// Normal, reversed bus order, and reversed branch order for permutation checks.
+fn orders(buses: &[u16], branches: &[BranchSpec]) -> Vec<(Vec<u16>, Vec<BranchSpec>)> {
+    let mut rev_branches = branches.to_vec();
+    rev_branches.reverse();
+    let mut out = vec![(buses.to_vec(), branches.to_vec())];
+    if buses.len() > 1 {
+        let mut rev_buses = buses.to_vec();
+        rev_buses.reverse();
+        out.push((rev_buses, branches.to_vec()));
+    }
+    out.push((buses.to_vec(), rev_branches));
+    out
 }
 
 fn volt(solution: &NetworkSolution, bus: u16) -> f64 {
