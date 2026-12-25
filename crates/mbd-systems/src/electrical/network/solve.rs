@@ -18,6 +18,10 @@ const KIRCHHOFF_FLOOR_A: f64 = 1.0e-12;
 /// Share of a voltage by which a bus bar may stand outside a bound it has.
 const BOUND_SHARE: f64 = 1.0e-9;
 
+/// Share by which finite positive current limits are raised on a second attempt
+/// when the first attempt is rejected at an exact load-to-limit balance.
+const LIMIT_RAISE: f64 = 1.0e-9;
+
 /// The currents and powers at the voltages a solve found.
 struct Figures {
     /// Current of every branch of the network, A.
@@ -41,10 +45,24 @@ pub(super) fn solve(
         circuit.steps = steps;
     }
     let mut sweeps: u32 = 0;
-    let (mut volts, shed) = circuit.shed_until_it_holds(&mut sweeps)?;
-    circuit.take_back(&mut volts, &shed, &mut sweeps)?;
-    let figures = circuit.figures(&volts, network.branches.len());
-    circuit.check(network, &volts, &figures)?;
+    let outcome = match circuit.attempt(network, &mut sweeps) {
+        Ok(outcome) => outcome,
+        Err(first_err) if matches!(first_err, SystemsError::Rejected { .. }) => {
+            let Some(raised) = raised_terminals(terminals) else {
+                return Err(first_err);
+            };
+            let mut fallback = Circuit::build(network, &raised, loads)?;
+            if let Some(steps) = steps {
+                fallback.steps = steps;
+            }
+            match fallback.attempt(network, &mut sweeps) {
+                Ok(outcome) => outcome,
+                Err(_) => return Err(first_err),
+            }
+        }
+        Err(err) => return Err(err),
+    };
+    let (volts, figures) = outcome;
     for ((_, state), &current) in network.branches.iter_mut().zip(&figures.branch_a) {
         state.current_a = current;
     }
@@ -67,7 +85,41 @@ pub(super) fn solve(
     })
 }
 
+/// Copies `terminals` with every finite positive `limit_a` raised by [`LIMIT_RAISE`],
+/// or `None` when none can be raised finitely.
+fn raised_terminals(terminals: &[SourceTerminal]) -> Option<Vec<SourceTerminal>> {
+    let mut changed = false;
+    let raised: Vec<SourceTerminal> = terminals
+        .iter()
+        .map(|&terminal| {
+            let up = terminal.limit_a * (1.0 + LIMIT_RAISE);
+            if terminal.limit_a.is_finite() && terminal.limit_a > 0.0 && up.is_finite() {
+                changed = true;
+                SourceTerminal {
+                    limit_a: up,
+                    ..terminal
+                }
+            } else {
+                terminal
+            }
+        })
+        .collect();
+    changed.then_some(raised)
+}
+
 impl Circuit {
+    /// Runs one complete solve attempt and checks the result against its limits.
+    fn attempt(
+        &mut self,
+        network: &ElectricalNetwork,
+        sweeps: &mut u32,
+    ) -> Result<(Volts, Figures), SystemsError> {
+        let (mut volts, shed) = self.shed_until_it_holds(sweeps)?;
+        self.take_back(&mut volts, &shed, sweeps)?;
+        let figures = self.figures(&volts, network.branches.len());
+        self.check(network, &volts, &figures)?;
+        Ok((volts, figures))
+    }
     /// Descends from the top until a set of loads holds, and returns the voltages
     /// with the places of the loads shed on the way, in the order they went.
     ///
