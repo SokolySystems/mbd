@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use super::circuit::Circuit;
 use super::path::Descent;
 use super::volts::{Volts, add};
-use super::{ElectricalNetwork, NetworkLoad, NetworkSolution, SourceTerminal};
+use super::{ElectricalNetwork, LoadLaw, NetworkLoad, NetworkSolution, SourceTerminal};
 use crate::error::SystemsError;
 
 /// Share of the currents that meet at a bus bar which may be left over there.
@@ -56,7 +56,7 @@ pub(super) fn solve(
                 fallback.steps = steps;
             }
             match fallback.attempt(network, &mut sweeps) {
-                Ok(outcome) if fallback.sinks.iter().all(|sink| !sink.fed || sink.on) => outcome,
+                Ok(outcome) if fallback.retry_loads_hold(&outcome.0, &outcome.1) => outcome,
                 _ => return Err(first_err),
             }
         }
@@ -119,6 +119,30 @@ impl Circuit {
         let figures = self.figures(&volts, network.branches.len());
         self.check(network, &volts, &figures)?;
         Ok((volts, figures))
+    }
+
+    /// Whether every fed load stayed on and every drawing load has nonnegative power
+    /// and a load-end voltage within [`BOUND_SHARE`] below its `least_v`.
+    fn retry_loads_hold(&self, volts: &Volts, figures: &Figures) -> bool {
+        self.sinks.iter().all(|sink| {
+            if !sink.fed {
+                return true;
+            }
+            if !sink.on {
+                return false;
+            }
+            let current_a = figures.branch_a.get(sink.branch).copied().unwrap_or(0.0);
+            let power_w = figures.load_w.get(sink.place).copied().unwrap_or(0.0);
+            if power_w < 0.0 {
+                return false;
+            }
+            let least_v = match sink.law {
+                LoadLaw::Resistance { .. } => return true,
+                LoadLaw::Power { least_v, .. } | LoadLaw::Current { least_v, .. } => least_v,
+            };
+            let at_load_v = volts.at(sink.node) - current_a * sink.feeder_ohm;
+            at_load_v >= least_v * (1.0 - BOUND_SHARE)
+        })
     }
     /// Descends from the top until a set of loads holds, and returns the voltages
     /// with the places of the loads shed on the way, in the order they went.
