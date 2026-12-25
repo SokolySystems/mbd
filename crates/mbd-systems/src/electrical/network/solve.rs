@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use super::circuit::Circuit;
 use super::path::Descent;
 use super::volts::{Volts, add};
-use super::{ElectricalNetwork, NetworkLoad, NetworkSolution, SourceTerminal};
+use super::{ElectricalNetwork, LoadLaw, NetworkLoad, NetworkSolution, SourceTerminal};
 use crate::error::SystemsError;
 
 /// Share of the currents that meet at a bus bar which may be left over there.
@@ -17,6 +17,10 @@ const KIRCHHOFF_FLOOR_A: f64 = 1.0e-12;
 
 /// Share of a voltage by which a bus bar may stand outside a bound it has.
 const BOUND_SHARE: f64 = 1.0e-9;
+
+/// Share by which finite positive current limits are raised on a second attempt
+/// when the first attempt is rejected.
+const LIMIT_RAISE: f64 = 1.0e-9;
 
 /// The currents and powers at the voltages a solve found.
 struct Figures {
@@ -41,10 +45,24 @@ pub(super) fn solve(
         circuit.steps = steps;
     }
     let mut sweeps: u32 = 0;
-    let (mut volts, shed) = circuit.shed_until_it_holds(&mut sweeps)?;
-    circuit.take_back(&mut volts, &shed, &mut sweeps)?;
-    let figures = circuit.figures(&volts, network.branches.len());
-    circuit.check(network, &volts, &figures)?;
+    let outcome = match circuit.attempt(network, &mut sweeps) {
+        Ok(outcome) => outcome,
+        Err(first_err) if matches!(first_err, SystemsError::Rejected { .. }) => {
+            let Some(raised) = raised_terminals(terminals) else {
+                return Err(first_err);
+            };
+            let mut fallback = Circuit::build(network, &raised, loads)?;
+            if let Some(steps) = steps {
+                fallback.steps = steps;
+            }
+            match fallback.attempt(network, &mut sweeps) {
+                Ok(outcome) if fallback.retry_loads_hold(&outcome.0, &outcome.1) => outcome,
+                _ => return Err(first_err),
+            }
+        }
+        Err(err) => return Err(err),
+    };
+    let (volts, figures) = outcome;
     for ((_, state), &current) in network.branches.iter_mut().zip(&figures.branch_a) {
         state.current_a = current;
     }
@@ -67,7 +85,65 @@ pub(super) fn solve(
     })
 }
 
+/// Copies `terminals` with every finite positive `limit_a` raised by [`LIMIT_RAISE`],
+/// or `None` when none can be raised finitely.
+fn raised_terminals(terminals: &[SourceTerminal]) -> Option<Vec<SourceTerminal>> {
+    let mut changed = false;
+    let raised: Vec<SourceTerminal> = terminals
+        .iter()
+        .map(|&terminal| {
+            let up = terminal.limit_a * (1.0 + LIMIT_RAISE);
+            if terminal.limit_a.is_finite() && terminal.limit_a > 0.0 && up.is_finite() {
+                changed = true;
+                SourceTerminal {
+                    limit_a: up,
+                    ..terminal
+                }
+            } else {
+                terminal
+            }
+        })
+        .collect();
+    changed.then_some(raised)
+}
+
 impl Circuit {
+    /// Runs one complete solve attempt and checks the result against its limits.
+    fn attempt(
+        &mut self,
+        network: &ElectricalNetwork,
+        sweeps: &mut u32,
+    ) -> Result<(Volts, Figures), SystemsError> {
+        let (mut volts, shed) = self.shed_until_it_holds(sweeps)?;
+        self.take_back(&mut volts, &shed, sweeps)?;
+        let figures = self.figures(&volts, network.branches.len());
+        self.check(network, &volts, &figures)?;
+        Ok((volts, figures))
+    }
+
+    /// Whether every fed load stayed on and every drawing load has nonnegative power
+    /// and a load-end voltage within [`BOUND_SHARE`] below its `least_v`.
+    fn retry_loads_hold(&self, volts: &Volts, figures: &Figures) -> bool {
+        self.sinks.iter().all(|sink| {
+            if !sink.fed {
+                return true;
+            }
+            if !sink.on {
+                return false;
+            }
+            let current_a = figures.branch_a.get(sink.branch).copied().unwrap_or(0.0);
+            let power_w = figures.load_w.get(sink.place).copied().unwrap_or(0.0);
+            if power_w < 0.0 {
+                return false;
+            }
+            let least_v = match sink.law {
+                LoadLaw::Resistance { .. } => return true,
+                LoadLaw::Power { least_v, .. } | LoadLaw::Current { least_v, .. } => least_v,
+            };
+            let at_load_v = volts.at(sink.node) - current_a * sink.feeder_ohm;
+            at_load_v >= least_v * (1.0 - BOUND_SHARE)
+        })
+    }
     /// Descends from the top until a set of loads holds, and returns the voltages
     /// with the places of the loads shed on the way, in the order they went.
     ///
@@ -106,8 +182,8 @@ impl Circuit {
     /// A load shed early may have gone only because of loads that went after it.
     /// Each is put back on at the voltages found and the descent goes on from
     /// there; when it ends with a load under its least voltage, the trial is undone.
-    /// What is left is a set of loads that holds and to which none of the shed loads
-    /// can be added alone.
+    /// What is left is a set of loads that holds after each shed load has been tried
+    /// again alone beside it.
     fn take_back(
         &mut self,
         volts: &mut Volts,
